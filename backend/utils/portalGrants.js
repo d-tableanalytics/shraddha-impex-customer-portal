@@ -1,5 +1,37 @@
-import { registryForClient, keysForGrant } from '../config/moduleRegistry.js';
+import { registryForClient, keysForGrant, getModule, getSubmodule, portalsOf } from '../config/moduleRegistry.js';
 import { currentPortal } from '../config/portal.js';
+
+/**
+ * SCOPE: WHICH PORTALS' CELLS A SAVE MAY CHANGE.
+ *
+ * Every helper below takes a `portal` argument that defaults to this
+ * deployment's portal - a save changes only its own cells and keeps the other
+ * portal's as stored. The unified Roles & Permissions screen shows BOTH
+ * portals' modules on one page (same `roles` / `users` documents, one
+ * database), so it sends `scope: 'all'`: `null` here means "every portal", and
+ * the request then decides every cell. Anything that does not send the flag -
+ * the User Management access modal, older clients - keeps the merge.
+ */
+export const ALL_PORTALS_SCOPE = 'all';
+
+export const portalForScope = (scope) => (scope === ALL_PORTALS_SCOPE ? null : currentPortal());
+
+/**
+ * The whole registry, both portals, each module and sub-module tagged with the
+ * portals that serve it - what the unified screen groups its rows by.
+ */
+export const unifiedRegistry = () =>
+  registryForClient(null).map((mod) => {
+    const raw = getModule(mod.key);
+    return {
+      ...mod,
+      portals: portalsOf(raw),
+      submodules: mod.submodules.map((sub) => ({
+        ...sub,
+        portals: portalsOf({ portals: getSubmodule(mod.key, sub.key)?.submodule?.portals ?? raw?.portals }),
+      })),
+    };
+  });
 
 /**
  * A grants save that can only change THIS portal's cells.
@@ -208,4 +240,5 @@ export const matrixRules = () => ({
 export default {
   servedCellKeys, mergeServedGrants, servedPermissionKeys, mergeServedPermissions,
   normaliseRoleSave, normaliseExtraGrants, matrixRules, NARROWED_CELLS, DERIVED_CELLS,
+  ALL_PORTALS_SCOPE, portalForScope, unifiedRegistry,
 };

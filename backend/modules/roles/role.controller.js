@@ -20,7 +20,9 @@ import {
   menuFor,
 } from '../../utils/roleResolver.js';
 import { hasPermission } from '../../middlewares/rbac.js';
-import { mergeServedPermissions, normaliseRoleSave, matrixRules } from '../../utils/portalGrants.js';
+import {
+  mergeServedPermissions, normaliseRoleSave, matrixRules, portalForScope, unifiedRegistry, ALL_PORTALS_SCOPE,
+} from '../../utils/portalGrants.js';
 
 /**
  * Role administration - requirement 3, and the screen behind requirements 1-4.
@@ -70,6 +72,10 @@ const present = (role) => ({
   // somebody will try, and fail, to clear.
   baselinePermissions: BASELINE_ROLE_PERMISSIONS[role.name] || [],
   baselineGrants: grantsFromPermissions(BASELINE_ROLE_PERMISSIONS[role.name] || []),
+  // The legacy flat list as matrix cells, so the unified screen can show a key
+  // the role holds only through `permissions` as the tick it really is - and a
+  // save from that screen turns it into a cell instead of dropping it.
+  legacyGrants: grantsFromPermissions((role.permissions || []).filter((key) => key && key !== '*')),
   updatedAt: role.updatedAt,
 });
 
@@ -117,6 +123,14 @@ export const getRoles = async (req, res, next) => {
  */
 export const getRegistry = async (req, res, next) => {
   try {
+    // `?scope=all`: both portals' modules, tagged by portal, for the unified
+    // Roles & Permissions screen. Saves from it send the same scope.
+    if (req.query?.scope === ALL_PORTALS_SCOPE) {
+      return res.status(200).json({
+        success: true,
+        data: { actions: ACTIONS, modules: unifiedRegistry(), rules: matrixRules(), scope: ALL_PORTALS_SCOPE },
+      });
+    }
     res.status(200).json({
       success: true,
       /*
@@ -139,7 +153,8 @@ export const getRegistry = async (req, res, next) => {
 
 export const createRole = async (req, res, next) => {
   try {
-    const { name, description, grants, isSuperAdmin, portalOnly } = req.body;
+    const { name, description, grants, isSuperAdmin, portalOnly, scope } = req.body;
+    const portal = portalForScope(scope);
 
     if (!name || !String(name).trim()) {
       return res.status(400).json({ success: false, message: 'A role name is required.' });
@@ -166,7 +181,7 @@ export const createRole = async (req, res, next) => {
 
     // Nobody creates a role with access they do not hold (utils/accessGuard.js).
     {
-      const blocked = editRoleProblem(req.user, null, keysOf(normaliseRoleSave({ incomingGrants: clean })));
+      const blocked = editRoleProblem(req.user, null, keysOf(normaliseRoleSave({ incomingGrants: clean }, portal)));
       if (blocked) return sendProblem(res, blocked);
     }
 
@@ -176,7 +191,7 @@ export const createRole = async (req, res, next) => {
       description: description || '',
       // Only this portal's cells, with widening cells narrowed — see
       // normaliseRoleSave in utils/portalGrants.js.
-      ...normaliseRoleSave({ incomingGrants: clean }),
+      ...normaliseRoleSave({ incomingGrants: clean }, portal),
       isSuperAdmin: !!isSuperAdmin,
       isSystem: false,
       portalOnly: !!portalOnly,
@@ -208,7 +223,7 @@ export const updateRole = async (req, res, next) => {
     if (!role) return res.status(404).json({ success: false, message: 'Role not found' });
 
     const before = snapshotOf(role.toObject());
-    const { name, description, grants, isSuperAdmin, portalOnly } = req.body;
+    const { name, description, grants, isSuperAdmin, portalOnly, scope } = req.body;
 
     // Your own role, and a full-access role, are changed by somebody else /
     // a Super Admin; checked before anything moves (utils/accessGuard.js).
@@ -278,7 +293,7 @@ export const updateRole = async (req, res, next) => {
         storedGrants: (role.grants || []).map((g) => (g.toObject ? g.toObject() : g)),
         storedPermissions: role.permissions || [],
         incomingGrants: clean,
-      });
+      }, portalForScope(scope));
       // Rule 1: what the role would grant afterwards, against what the actor holds.
       const blocked = editRoleProblem(req.user, role, keysOf(next));
       if (blocked) return sendProblem(res, blocked);

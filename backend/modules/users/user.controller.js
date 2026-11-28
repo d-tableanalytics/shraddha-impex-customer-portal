@@ -16,7 +16,7 @@ import {
   can,
 } from '../../utils/roleResolver.js';
 import { validateGrants, compileGrants } from '../../config/moduleRegistry.js';
-import { mergeServedGrants, normaliseExtraGrants } from '../../utils/portalGrants.js';
+import { mergeServedGrants, normaliseExtraGrants, portalForScope } from '../../utils/portalGrants.js';
 import { containsMatch } from '../../utils/searchQuery.js';
 import { MOQ_MODES, normaliseMoqMode, moqConfigFor, isMsilCustomer } from '../../utils/moq.js';
 
@@ -749,8 +749,10 @@ export const updateUserAccess = async (req, res, next) => {
     const { grants: validated, error } = validateGrants(extraGrants || []);
     if (error) return res.status(400).json({ success: false, message: error });
     // Only this portal's cells are this portal's to change; the rest are
-    // dropped here and kept as stored below.
-    const grants = mergeServedGrants([], validated);
+    // dropped here and kept as stored below. The unified Roles & Permissions
+    // screen sends `scope: 'all'` and decides both portals' cells.
+    const portal = portalForScope(req.body?.scope);
+    const grants = mergeServedGrants([], validated, portal);
 
     // Rule 3. Compared against the flat keys, because that is what a grant
     // actually means once resolved - a cell the actor cannot satisfy is a cell
@@ -813,7 +815,7 @@ export const updateUserAccess = async (req, res, next) => {
     const next = normaliseExtraGrants({
       storedGrants: (target.extraGrants || []).map((g) => (g.toObject ? g.toObject() : g)),
       incomingGrants: grants,
-    });
+    }, portal);
     if (next.error) return res.status(400).json({ success: false, message: next.error });
     target.extraGrants = next.grants;
     await target.save({ validateBeforeSave: false });
