@@ -1,5 +1,6 @@
 import { registryForClient, keysForGrant, getModule, getSubmodule, portalsOf } from '../config/moduleRegistry.js';
 import { currentPortal } from '../config/portal.js';
+import { HRMS_ROLES } from '../shared/permissions/constants.js';
 
 /**
  * SCOPE: WHICH PORTALS' CELLS A SAVE MAY CHANGE.
@@ -231,8 +232,33 @@ export const normaliseExtraGrants = ({ storedGrants = [], incomingGrants = [] },
   return { grants: mergeServedGrants(storedGrants, cells, portal) };
 };
 
+/**
+ * HRMS ROLES <-> HRMS CELLS.
+ *
+ * The Employee Portal also grants HRMS through `User.roles[]` (the employee
+ * record gives every staff account `hrms_employee`). For an account on the
+ * per-user model (accessMode 'user') the User Permissions table is the whole
+ * answer, so each stored HRMS role is shown as - and replaced by - the HRMS
+ * cell that implies it (utils/hrmsAccessBridge.js HRMS_ACCESS_TIERS).
+ */
+export const HRMS_ROLE_CELLS = Object.freeze({
+  [HRMS_ROLES.EMPLOYEE]: 'hrms.access',
+  [HRMS_ROLES.MANAGER]: 'hrms.team',
+  [HRMS_ROLES.HR_ADMIN]: 'hrms.people',
+  [HRMS_ROLES.PAYROLL_ADMIN]: 'hrms.payroll',
+  [HRMS_ROLES.RECRUITER]: 'hrms.hiring',
+  [HRMS_ROLES.IT_ADMIN]: 'hrms.assets',
+  [HRMS_ROLES.AUDITOR]: 'hrms.audit',
+  [HRMS_ROLES.SUPER_ADMIN]: 'hrms.administration',
+});
+
+/** The `view` cells for the HRMS roles an account holds in `User.roles[]`. */
+export const hrmsRoleGrants = (roles = []) => [...new Set((roles || []).map((r) => HRMS_ROLE_CELLS[r]).filter(Boolean))]
+  .map((cell) => { const [module, submodule] = cell.split('.'); return { module, submodule, actions: ['view'] }; });
+
 /** The rules above, as the matrix screen needs them. */
 export const matrixRules = () => ({
+  hrmsRoleCells: { ...HRMS_ROLE_CELLS },
   narrowed: Object.fromEntries(Object.entries(NARROWED_CELLS).map(([k, v]) => [k, { actions: v.actions, key: v.key }])),
   derived: Object.fromEntries(Object.entries(DERIVED_CELLS).map(([k, v]) => [k, [...v]])),
 });

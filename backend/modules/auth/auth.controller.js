@@ -475,7 +475,7 @@ export const accessVersionOf = (user) => createHash('sha1')
 /** GET /auth/access-version - the fingerprint alone, for cheap polling. */
 export const getAccessVersion = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id || req.user._id).select('role status extraGrants').lean();
+    const user = await User.findById(req.user.id || req.user._id).select('role status extraGrants accessMode userGrants userPermissions').lean();
     if (!user) return res.status(401).json({ success: false, message: 'User not found' });
     res.set('Cache-Control', 'no-store');
     res.status(200).json({ success: true, data: { accessVersion: accessVersionOf(user) } });

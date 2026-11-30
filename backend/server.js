@@ -60,7 +60,7 @@ io.use(async (socket, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     // An access token only, as middlewares/auth.js requires for the REST API.
     if (decoded.type && decoded.type !== 'access') return next();
-    const user = await User.findById(decoded.id).select('role status extraGrants');
+    const user = await User.findById(decoded.id).select('role status extraGrants accessMode userGrants userPermissions');
     if (user && user.status === 'Active') {
       socket.data.userId = String(user._id);
       socket.data.role = user.role;

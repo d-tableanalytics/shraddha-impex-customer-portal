@@ -11,7 +11,9 @@ import { Pagination } from '../../../components/ui/Pagination';
 import { usePagination } from '../../../hooks/usePagination';
 import { UserPlus, Shield, Mail, Search, X, Pencil, KeyRound, SlidersHorizontal } from 'lucide-react';
 import { TableSkeleton } from '../../../components/ui/TableSkeleton';
-import { UserAccessModal } from '../../../components/admin/UserAccessModal';
+import { StaffUsersView } from './access/StaffUsersView';
+import { UserAccessViewDialog, UserPermissionsEditorDialog } from './access/UserAccessDialogs';
+import { RoleSelect } from './access/accessUi';
 import toast from 'react-hot-toast';
 import {
   canOpenUserManagement, canManageAllUsers, canManageAccount, assignableRolesFor, canManageRoles, canAction,
@@ -319,7 +321,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
   const isCustomerAudience = audience === 'customers';
   const {
     users, fetchUsers, loading, createUser, updateUser, resetUserPassword,
-    roles, fetchAssignableRoles,
+    roles, fetchAssignableRoles, createRole,
   } = useAdminStore();
   const { user } = useUserStore();
   const navigate = useNavigate();
@@ -345,8 +347,10 @@ export const UserManagement = ({ audience = 'internal' }) => {
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmSuspend, setConfirmSuspend] = useState(false);
   const [pwUser, setPwUser] = useState(null);
-  // The account whose extra access is being edited, if any.
+  // The account whose permission table is open (Access), if any.
   const [accessUser, setAccessUser] = useState(null);
+  // The account whose permissions are shown read-only (View), if any.
+  const [viewUser, setViewUser] = useState(null);
   const [newPw, setNewPw] = useState('');
   const [savingPw, setSavingPw] = useState(false);
 
@@ -368,6 +372,19 @@ export const UserManagement = ({ audience = 'internal' }) => {
    * custom role built with user management and nothing else.
    */
   const mayGrantExtraAccess = isAdmin && canManageRoles(user);
+  // The read-only Permissions popup reads the roles API too.
+  const mayViewAccess = canManageRoles(user);
+  // "+ Add new role" in the role dropdown (internal list).
+  const mayCreateRole = isAdmin && canAction(user, 'administration', 'roles', 'create');
+  const addRole = async (name) => {
+    const res = await createRole({ name, description: '', grants: [], scope: 'all' });
+    if (!res.success) {
+      toast.error(res.error || 'Failed to create role');
+      return null;
+    }
+    toast.success(`Role "${res.role.name}" added`);
+    return res.role.name;
+  };
 
   // Add User follows the create cell for this screen's population — the same
   // one the server checks. An older server sends no grants: keep the button.
@@ -629,9 +646,12 @@ export const UserManagement = ({ audience = 'internal' }) => {
     });
     setSaving(false);
     if (res.success) {
-      toast.success('User created');
+      const opensAccess = !isCustomerAudience && mayGrantExtraAccess && res.user?._id;
+      toast.success(opensAccess ? 'User created — now tick what they can access' : 'User created');
       setForm(emptyForm);
       setShowAdd(false);
+      // A new staff account opens straight on its permission table.
+      if (opensAccess) setAccessUser(res.user);
       // Back to Create Booking with the new customer pre-selected.
       if (returnTo && isCustomerLevel(accessLevel) && res.user?._id) {
         const joiner = returnTo.includes('?') ? '&' : '?';
@@ -644,6 +664,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
 
   return (
     <div className="flex flex-col gap-6">
+      {isCustomerAudience ? (<>
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
         <div>
           <div className="flex items-center gap-1.5">
@@ -939,6 +960,40 @@ export const UserManagement = ({ audience = 'internal' }) => {
           )}
         </CardContent>
       </Card>
+      </>) : (
+        <StaffUsersView
+          subtitle="Create and maintain staff accounts. These people work across both portals."
+          infoButton={<ModuleInfoButton />}
+          search={search}
+          onSearch={setSearch}
+          users={filteredUsers}
+          loading={loading}
+          pageSize={PAGE_SIZE}
+          mayViewAccess={mayViewAccess}
+          actionsFor={(u) => {
+            const may = canManageAccount(user, u);
+            return { edit: may, password: may, access: may && mayGrantExtraAccess && !u.archived };
+          }}
+          onView={setViewUser}
+          onEdit={openEdit}
+          onPassword={openResetPw}
+          onAccess={setAccessUser}
+          addButton={mayAdd && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setForm((f) => ({ ...f, accessLevel: addLevels[0] ?? f.accessLevel, brandAccess: allBrandsTicked() }));
+                setShowAdd(true);
+              }}
+              className="shrink-0 whitespace-nowrap !py-2"
+            >
+              <UserPlus size={16} className="mr-1.5" />
+              Add User
+            </Button>
+          )}
+        />
+      )}
 
       {/* Add User modal */}
       <Modal isOpen={showAdd} onClose={() => setShowAdd(false)} title="Add User">
@@ -974,6 +1029,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
                   Inventory roles work the business's own stock rather than
                   their own orders, so they see every brand and none of the
                   ordering screens. */}
+              {isCustomerAudience ? (
               <select
                 value={form.accessLevel}
                 onChange={setField('accessLevel')}
@@ -984,6 +1040,14 @@ export const UserManagement = ({ audience = 'internal' }) => {
                   <option key={lvl} value={lvl}>{lvl}</option>
                 ))}
               </select>
+              ) : (
+                <RoleSelect
+                  value={form.accessLevel}
+                  options={addLevels.map((lvl) => ({ value: lvl, label: lvl }))}
+                  onChange={(accessLevel) => setForm((f) => ({ ...f, accessLevel }))}
+                  onAddRole={mayCreateRole ? addRole : null}
+                />
+              )}
             </Field>
             <Field label="Status">
               <select value={form.status} onChange={setField('status')} className={inputCls}>
@@ -1099,6 +1163,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
                     Which roles are offered is Admin's alone: the server refuses
                     a role change from anyone else, so a salesperson sees the
                     level their customer holds but cannot move it. */}
+                {isCustomerAudience ? (
                 <select
                   value={editForm.accessLevel}
                   onChange={setEditField('accessLevel')}
@@ -1110,6 +1175,16 @@ export const UserManagement = ({ audience = 'internal' }) => {
                     <option key={lvl} value={lvl}>{lvl}</option>
                   ))}
                 </select>
+                ) : (
+                  <RoleSelect
+                    value={editForm.accessLevel}
+                    options={editLevels.map((lvl) => ({ value: lvl, label: lvl }))}
+                    onChange={(accessLevel) => setEditForm((f) => ({ ...f, accessLevel }))}
+                    onAddRole={mayCreateRole ? addRole : null}
+                    disabled={!isAdmin}
+                    title={isAdmin ? undefined : 'Only an administrator can change an account role.'}
+                  />
+                )}
               </Field>
                <Field label="Status">
                  <select value={editForm.status} onChange={setEditField('status')} className={inputCls}>
@@ -1231,7 +1306,15 @@ export const UserManagement = ({ audience = 'internal' }) => {
       />
 
       {/* Reset Password modal */}
-      <UserAccessModal user={accessUser} onClose={() => setAccessUser(null)} />
+      {/* Access: the account's own permission table, both panels. */}
+      <UserPermissionsEditorDialog user={accessUser} users={users} onClose={() => setAccessUser(null)} />
+      {/* View: read-only, only what the account can open and do. */}
+      <UserAccessViewDialog
+        user={viewUser}
+        onClose={() => setViewUser(null)}
+        canChange={!!viewUser && mayGrantExtraAccess && canManageAccount(user, viewUser) && !viewUser.archived}
+        onChangeAccess={() => { const u = viewUser; setViewUser(null); setAccessUser(u); }}
+      />
 
       <Modal isOpen={!!pwUser} onClose={() => setPwUser(null)} title="Reset Password" size="sm">
         {pwUser && (

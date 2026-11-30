@@ -414,10 +414,22 @@ export const resolveUserPermissions = (user) => {
    */
   if (rolePerms.includes('*')) return rolePerms;
 
-  const extras = user.extraGrants || [];
-
-  const permissions = new Set(extras.length ? rolePerms : rolePerms);
-  for (const key of compileGrants(extras)) permissions.add(key);
+  const permissions = new Set();
+  if (user.accessMode === 'user') {
+    /*
+     * PER-USER MODE (the User Permissions screen). The account's own ticks are
+     * the whole answer: the role is only a job title here, so nothing from it
+     * (or from the older additive extraGrants) is mixed in. '*' is never
+     * honoured from this list - unrestricted access is a role decision.
+     */
+    for (const key of compileGrants(user.userGrants || [])) permissions.add(key);
+    for (const key of user.userPermissions || []) {
+      if (key && key !== '*') permissions.add(key);
+    }
+  } else {
+    for (const key of rolePerms) permissions.add(key);
+    for (const key of compileGrants(user.extraGrants || [])) permissions.add(key);
+  }
 
   /*
    * TWO FENCES, applied in order. They answer different questions and a user

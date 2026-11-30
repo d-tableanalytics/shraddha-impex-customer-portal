@@ -55,23 +55,24 @@ beforeEach(() => {
   useAdminStore.setState({ roles: [], users: [], registry: null, accessRegistry: null, accessError: null, accessUsersError: null });
   adminApi.getRoles.mockResolvedValue([SALES]);
   adminApi.getUnifiedRegistry.mockResolvedValue(REGISTRY);
-  adminApi.getUsers.mockResolvedValue([]);
+  adminApi.getUsers.mockResolvedValue([{ _id: "u-n", user: "Nidhi", email: "n@example.com", role: "Sales", status: "Active", extraGrants: [] }]);
   signIn();
 });
 
-describe("the Roles & Permissions page", () => {
+describe("the User Permissions page", () => {
   test("is refused without manage_roles", () => {
     signIn({ role: "Sales", permissions: ["view_all_bookings"] });
     render(<RolesPermissions />);
-    expect(screen.getByText(/do not have permission to manage roles/)).toBeTruthy();
+    expect(screen.getByText(/do not have permission to manage permissions/)).toBeTruthy();
     expect(adminApi.getRoles).not.toHaveBeenCalled();
   });
 
-  test("shows both panels - ERP and Customer Portal - on the same screen", async () => {
+  test("shows both panels - Employee Portal and Customer Portal - on the same screen", async () => {
     render(<RolesPermissions />);
     expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeTruthy();
-    expect(await screen.findByRole("region", { name: "Sales permissions" })).toBeTruthy();
-    expect(screen.getByText("ERP · Employee Portal")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "User Permissions" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Nidhi access" })).toBeTruthy();
+    expect(screen.getAllByText("Employee Portal").length).toBeGreaterThan(0);
     expect(screen.getByText("FMS")).toBeTruthy();
     expect(screen.getByText("Sales Desk")).toBeTruthy();
     expect(adminApi.getUnifiedRegistry).toHaveBeenCalledTimes(1);

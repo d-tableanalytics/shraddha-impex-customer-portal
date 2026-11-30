@@ -28,7 +28,7 @@
 export const PORTALS = Object.freeze({ EMPLOYEE: "employee", CUSTOMER: "customer" });
 
 export const PORTAL_LABELS = Object.freeze({
-  [PORTALS.EMPLOYEE]: "ERP",
+  [PORTALS.EMPLOYEE]: "Employee Portal",
   [PORTALS.CUSTOMER]: "Customer Portal",
 });
 
@@ -36,7 +36,7 @@ export const PORTAL_LABELS = Object.freeze({
 export const SECTION_ORDER = Object.freeze([PORTALS.EMPLOYEE, PORTALS.CUSTOMER, "both"]);
 
 export const SECTION_LABELS = Object.freeze({
-  [PORTALS.EMPLOYEE]: "ERP · Employee Portal",
+  [PORTALS.EMPLOYEE]: "Employee Portal",
   [PORTALS.CUSTOMER]: "Customer Portal",
   both: "Both panels",
 });
@@ -297,6 +297,83 @@ export const extraCount = (user, role, rules = {}) => {
   return extrasToSave(toMap(user.extraGrants), roleMap(role, rules), rules).reduce((n, g) => n + g.actions.length, 0);
 };
 
+// ── a user's OWN permissions (User Permissions screen) ──────────────────────
+
+/** A Customer account (or any portal-only role) can only hold Customer Portal access. */
+export const isCustomerOnlyUser = (user, role) => (user?.role || "Customer") === "Customer" || !!role?.portalOnly;
+
+/** The role an account is on, or a stand-in carrying just its name (built-in full-access names still count). */
+export const roleOfUser = (user, roles = []) =>
+  (roles || []).find((r) => r.name === user?.role) || (user?.role ? { name: user.role } : null);
+
+/**
+ * What an account holds right now, as boxes - the same answer the server's
+ * resolveUserPermissions gives:
+ *
+ *   full-access role     every box.
+ *   accessMode 'user'    its own cells (userGrants) plus narrowed flat keys.
+ *   otherwise            its role's boxes, its older extra access and the
+ *                        HRMS roles stored on the account.
+ *
+ * A customer-only account is held to the Customer Portal module.
+ */
+export const userAccessMap = (user, role, rules = {}, registry = null) => {
+  if (isFullAccessRole(role)) return fullMap(registry);
+  let map;
+  if (user?.accessMode === "user") {
+    map = toMap(user.userGrants || []);
+    const flat = new Set(user.userPermissions || []);
+    for (const [id, rule] of Object.entries(rules.narrowed || {})) {
+      if (!flat.has(rule.key)) continue;
+      map.set(id, new Set([...(map.get(id) || []), ...rule.actions]));
+    }
+  } else {
+    map = roleMap(role, rules);
+    for (const [id, actions] of toMap(user?.extraGrants || [])) {
+      map.set(id, new Set([...(map.get(id) || []), ...actions]));
+    }
+    // HRMS roles the employee record gave the account count as their HRMS box,
+    // so the table shows them and a save keeps them unless they are unticked.
+    for (const r of user?.roles || []) {
+      const id = rules.hrmsRoleCells?.[r];
+      if (id) map.set(id, new Set([...(map.get(id) || []), "view"]));
+    }
+  }
+  if (isCustomerOnlyUser(user, role)) {
+    for (const id of [...map.keys()]) if (!id.startsWith("customer_portal.")) map.delete(id);
+  }
+  return map;
+};
+
+/**
+ * One box when editing a user's own permissions.
+ * `{ checked, locked, reason, changed }`.
+ */
+export const userOwnCellState = ({ fullAccess, customerOnly, draft, saved, rules = {}, moduleKey, subKey, action }) => {
+  const id = idOf(moduleKey, subKey);
+  if (fullAccess) {
+    return { checked: true, locked: true, reason: "Full-access role: this account has every permission in both panels.", changed: false };
+  }
+  if (customerOnly && moduleKey !== "customer_portal") {
+    return { checked: false, locked: true, reason: "Customer login: only Customer Portal access can be given.", changed: false };
+  }
+  if (isDerived(rules, id, action)) {
+    return { checked: derivedValue(draft, id, action), locked: true, reason: DERIVED_REASON[id] ?? "Follows other access.", changed: false };
+  }
+  const narrowed = rules.narrowed?.[id];
+  const reason = narrowed?.actions.includes(action)
+    ? `Saved as "${narrowed.key}" - Customer Management only, without full user administration.`
+    : null;
+  const checked = has(draft, id, action);
+  return { checked, locked: false, reason, changed: !!saved && checked !== has(saved, id, action) };
+};
+
+/** What a user save sends: every ticked cell, minus derived actions (the server keeps those). */
+export const userGrantsToSave = (map, rules = {}) => roleGrantsToSave(map, rules);
+
+/** Does this account hold anything at all? */
+export const hasAnyAccess = (map) => [...map.values()].some((s) => s.size > 0);
+
 // ── changes ──────────────────────────────────────────────────────────────────
 
 /**
@@ -323,4 +400,5 @@ export default {
   sectionOf, subPortals, sectionsFor, fullMap,
   roleMap, roleGrantsToSave, roleCellState,
   userCellState, extrasToSave, extraCount, changesBySection,
+  isCustomerOnlyUser, roleOfUser, userAccessMap, userOwnCellState, userGrantsToSave, hasAnyAccess,
 };

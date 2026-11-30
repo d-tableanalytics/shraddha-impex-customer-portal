@@ -184,6 +184,17 @@ export const useAdminStore = create((set, get) => ({
     }
   },
 
+  /** Save one account's own permissions (both panels). The role then grants nothing. */
+  saveUserPermissions: async (userId, grants) => {
+    try {
+      const updated = await adminApi.updateUserPermissions(userId, grants);
+      set((state) => ({ users: state.users.map((u) => (u._id === userId ? { ...u, ...updated } : u)) }));
+      return { success: true, user: updated };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || "Failed to save permissions" };
+    }
+  },
+
   /** Save one account's extra access across both panels. */
   saveUserExtraAccess: async (userId, extraGrants) => {
     try {
