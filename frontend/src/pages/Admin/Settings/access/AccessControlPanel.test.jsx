@@ -286,6 +286,39 @@ describe("User Permissions page", () => {
     await waitFor(() => expect(adminApi.createRole).toHaveBeenCalledWith({ name: "Dispatch", description: "", grants: [], scope: "all" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Role" }).textContent).toContain("Dispatch"));
   });
+
+  test("the role picker can delete a custom role, never a built-in one", async () => {
+    const DISPATCH = { _id: "r-disp", name: "Dispatch", isSystem: false, grants: [], permissions: [] };
+    adminApi.getRoles.mockResolvedValue([SUPER, SALES, CUSTOMER, DISPATCH]);
+    adminApi.deleteRole.mockResolvedValue({ success: true });
+    render(<AccessControlPanel />);
+    await screen.findByRole("list", { name: "Users" });
+    fireEvent.click(screen.getByRole("button", { name: /Add User/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role" }));
+    expect(screen.queryByRole("button", { name: "Delete role Sales" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete role Dispatch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(adminApi.deleteRole).toHaveBeenCalledWith("r-disp"));
+    await waitFor(() => expect(screen.queryByRole("option", { name: /Dispatch/ })).toBeNull());
+  });
+
+  test("Manage roles deletes an unused custom role and blocks one still in use", async () => {
+    const DISPATCH = { _id: "r-disp", name: "Dispatch", isSystem: false, grants: [], permissions: [] };
+    const PACKING = { _id: "r-pack", name: "Packing", isSystem: false, grants: [], permissions: [] };
+    adminApi.getRoles.mockResolvedValue([SUPER, SALES, CUSTOMER, DISPATCH, PACKING]);
+    adminApi.getUsers.mockResolvedValue([...USERS, { _id: "u-pk", user: "Packer", email: "p@example.com", role: "Packing", status: "Active" }]);
+    adminApi.deleteRole.mockResolvedValue({ success: true });
+    render(<AccessControlPanel />);
+    await screen.findByRole("list", { name: "Users" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage roles" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage roles" });
+    expect(within(dialog).getByRole("button", { name: "Delete role Packing" }).disabled).toBe(true);
+    expect(within(dialog).queryByRole("button", { name: "Delete role Sales" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete role Dispatch" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(adminApi.deleteRole).toHaveBeenCalledWith("r-disp"));
+    await waitFor(() => expect(within(dialog).queryByText("Dispatch")).toBeNull());
+  });
 });
 
 describe("Internal User Management pieces", () => {

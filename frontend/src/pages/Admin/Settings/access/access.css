@@ -80,6 +80,23 @@
 .ua-dd-btn.open { border-color: #60a5fa; box-shadow: 0 0 0 3px rgb(59 130 246 / .15); }
 .ua-dd-add { position: sticky; bottom: -4px; background: #fff; border-top: 1px solid #f1f5f9; margin: 4px -4px -4px; padding: 4px; }
 
+/* role picker: delete bin + inline confirm */
+.ua-dd-row { position: relative; display: flex; align-items: center; }
+.ua-dd-row .ua-dd-opt { flex: 1; min-width: 0; }
+.ua-dd-row:has(.ua-dd-del) .ua-dd-opt { padding-right: 40px; }
+.ua-dd-del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 6px; color: #94a3b8; opacity: 0; transition: opacity .12s, color .12s, background .12s; }
+.ua-dd-row:hover .ua-dd-del, .ua-dd-row:focus-within .ua-dd-del, .ua-dd-del:focus-visible { opacity: 1; }
+.ua-dd-del:hover, .ua-dd-del:focus-visible { color: #dc2626; background: #fee2e2; outline: none; }
+@media (hover: none) { .ua-dd-del { opacity: 1; } }
+.ua-dd-confirm { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; border-radius: 7px; background: #fef2f2; font-size: 13px; color: #7f1d1d; }
+.ua-dd-confirm-no, .ua-dd-confirm-yes { flex-shrink: 0; padding: 4px 10px; border-radius: 6px; font-size: 12.5px; font-weight: 600; }
+.ua-dd-confirm-no { color: #475569; background: #fff; border: 1px solid #e2e8f0; }
+.ua-dd-confirm-no:hover { background: #f8fafc; }
+.ua-dd-confirm-yes { color: #fff; background: #dc2626; }
+.ua-dd-confirm-yes:hover:not(:disabled) { background: #b91c1c; }
+.ua-dd-confirm-yes:disabled { opacity: .6; }
+
 .ua-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .ua-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 8px; }
 
@@ -118,6 +135,10 @@ html.dark .ua-dd-opt:hover, html.dark .ua-dd-opt:focus { background: #303b50; co
 html.dark .ua-dd-opt.on { background: rgb(59 130 246 / .18); color: #9cc6ff; }
 html.dark .ua-dd-ico, html.dark .ua-dd-count { color: #a8b5c8; background: #303b50; }
 html.dark .ua-dd-opt.on .ua-dd-ico, html.dark .ua-dd-opt.on .ua-dd-count { color: #fff; background: #2563eb; }
+html.dark .ua-dd-del { color: #6b7a93; }
+html.dark .ua-dd-del:hover, html.dark .ua-dd-del:focus-visible { color: #fca5a5; background: rgb(220 38 38 / .2); }
+html.dark .ua-dd-confirm { background: rgb(220 38 38 / .15); color: #fecaca; }
+html.dark .ua-dd-confirm-no { color: #cbd5e1; background: #1a2232; border-color: #3f4a60; }
 html.dark .ua-dd-btn { background: #1a2232; border-color: #3f4a60; color: #e2e8f0; }
 html.dark .ua-dd-btn .ua-dd-count { color: #9cc6ff; background: rgb(59 130 246 / .2); }
 html.dark .ua-dd-btn.open { border-color: #3b82f6; box-shadow: 0 0 0 3px rgb(59 130 246 / .25); }

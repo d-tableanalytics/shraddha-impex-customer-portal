@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, ShieldCheck, Search, ChevronRight, UserPlus, Users, Store, Info, X } from "lucide-react";
+import { Loader2, ShieldCheck, Search, ChevronRight, UserPlus, Users, Store, Info, X, KeyRound, Shield, Trash2, Plus } from "lucide-react";
 import toast from "react-hot-toast";
 
 import { useAdminStore } from "../../../../store/adminStore";
@@ -8,7 +8,7 @@ import { Card, CardContent } from "../../../../components/ui/Card";
 import { Button } from "../../../../components/ui/Button";
 import { canAction, canManageRoles, canManageAllUsers, assignableRolesFor } from "../../../../utils/permissions";
 import { isCustomerOnlyUser, roleOfUser, userAccessMap, hasAnyAccess } from "./accessMatrix";
-import { Avatar, NoAccessPill, RoleSelect, displayName } from "./accessUi";
+import { Avatar, NoAccessPill, RoleSelect, displayName, isDeletableRole } from "./accessUi";
 import { UserPermissionEditor } from "./UserPermissionEditor";
 
 /**
@@ -34,7 +34,7 @@ const KIND_TABS = [
 export function AccessControlPanel() {
   const {
     roles, users, accessRegistry: registry, accessLoading, accessError, accessUsersError,
-    fetchAccessControl, createUser, createRole,
+    fetchAccessControl, createUser, createRole, deleteRole,
   } = useAdminStore();
   const me = useUserStore((s) => s.user);
 
@@ -43,6 +43,7 @@ export function AccessControlPanel() {
   const [search, setSearch] = useState("");
   const [view, setView] = useState("list");
   const [showAdd, setShowAdd] = useState(false);
+  const [showRoles, setShowRoles] = useState(false);
   /** Bumped to re-mount the editor, which drops unsaved ticks. */
   const [resetKey, setResetKey] = useState(0);
   const dirtyRef = useRef(false);
@@ -52,6 +53,23 @@ export function AccessControlPanel() {
   const mayEditUser = canManageAllUsers(me) && canAction(me, "administration", "users", "edit");
   const mayAddUser = canManageAllUsers(me) && canAction(me, "administration", "users", "create");
   const mayCreateRole = canAction(me, "administration", "roles", "create");
+  const mayDeleteRole = canAction(me, "administration", "roles", "delete");
+
+  const addRole = async (name) => {
+    const res = await createRole({ name, description: "", grants: [], scope: "all" });
+    if (!res.success) { toast.error(res.error); return null; }
+    toast.success(`Role "${res.role.name}" added`);
+    return res.role.name;
+  };
+  /** Resolves to true once the role is gone. The server refuses built-ins and roles still in use. */
+  const removeRole = async (name) => {
+    const role = roles.find((r) => r.name === name);
+    if (!isDeletableRole(role)) { toast.error(`"${name}" is a built-in role and cannot be deleted.`); return false; }
+    const res = await deleteRole(role._id);
+    if (!res.success) { toast.error(res.error || "Failed to delete role"); return false; }
+    toast.success(`Role "${name}" deleted`);
+    return true;
+  };
 
   useEffect(() => {
     if (allowed) fetchAccessControl();
@@ -172,15 +190,28 @@ export function AccessControlPanel() {
                 <h3 className="text-[15px] font-bold leading-tight text-slate-900">Users</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Pick someone to edit</p>
               </div>
-              {mayAddUser && (
-                <button
-                  type="button"
-                  onClick={() => setShowAdd(true)}
-                  className="inline-flex items-center gap-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-lg px-3 py-1.5 text-[13px] font-semibold whitespace-nowrap"
-                >
-                  <UserPlus size={16} /> Add User
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {(mayCreateRole || mayDeleteRole) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRoles(true)}
+                    title="Manage roles"
+                    aria-label="Manage roles"
+                    className="inline-flex items-center justify-center w-8 h-8 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-primary-700 rounded-lg"
+                  >
+                    <KeyRound size={16} />
+                  </button>
+                )}
+                {mayAddUser && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdd(true)}
+                    className="inline-flex items-center gap-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-lg px-3 py-1.5 text-[13px] font-semibold whitespace-nowrap"
+                  >
+                    <UserPlus size={16} /> Add User
+                  </button>
+                )}
+              </div>
             </div>
             <div className="px-4 pb-2.5">
               <div className="relative">
@@ -268,15 +299,21 @@ export function AccessControlPanel() {
       {showAdd && (
         <AddStaffUserModal
           roleOptions={staffRoleOptions}
-          onAddRole={mayCreateRole ? async (name) => {
-            const res = await createRole({ name, description: "", grants: [], scope: "all" });
-            if (!res.success) { toast.error(res.error); return null; }
-            toast.success(`Role "${res.role.name}" added`);
-            return res.role.name;
-          } : null}
+          isDeletable={(name) => isDeletableRole(roles.find((r) => r.name === name))}
+          onAddRole={mayCreateRole ? addRole : null}
+          onDeleteRole={mayDeleteRole ? removeRole : null}
           createUser={createUser}
           onClose={() => setShowAdd(false)}
           onCreated={handleCreated}
+        />
+      )}
+      {showRoles && (
+        <ManageRolesModal
+          roles={roles}
+          users={users}
+          onAddRole={mayCreateRole ? addRole : null}
+          onDeleteRole={mayDeleteRole ? removeRole : null}
+          onClose={() => setShowRoles(false)}
         />
       )}
     </div>
@@ -284,12 +321,13 @@ export function AccessControlPanel() {
 }
 
 /** Add User (staff) - same fields as Internal User Management's form. */
-function AddStaffUserModal({ roleOptions, onAddRole, createUser, onClose, onCreated }) {
+function AddStaffUserModal({ roleOptions, isDeletable, onAddRole, onDeleteRole, createUser, onClose, onCreated }) {
   const [form, setForm] = useState({ user: "", company: "", email: "", password: "", role: roleOptions[0] || "", status: "Active" });
   const [extraRoles, setExtraRoles] = useState([]);
   const [saving, setSaving] = useState(false);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const options = [...new Set([...roleOptions, ...extraRoles])].map((r) => ({ value: r, label: r }));
+  const names = [...new Set([...roleOptions, ...extraRoles])];
+  const options = names.map((r) => ({ value: r, label: r, deletable: isDeletable(r) }));
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") onClose(); };
@@ -333,6 +371,14 @@ function AddStaffUserModal({ roleOptions, onAddRole, createUser, onClose, onCrea
                 if (v) setExtraRoles((r) => [...r, v]);
                 return v;
               } : null}
+              onDeleteRole={onDeleteRole ? async (name) => {
+                const ok = await onDeleteRole(name);
+                if (ok) {
+                  setExtraRoles((r) => r.filter((x) => x !== name));
+                  setForm((f) => (f.role === name ? { ...f, role: names.find((x) => x !== name) || "" } : f));
+                }
+                return ok;
+              } : null}
             />
           </div>
           <div>
@@ -355,6 +401,141 @@ function AddStaffUserModal({ roleOptions, onAddRole, createUser, onClose, onCrea
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/**
+ * Manage roles: every role, how many accounts hold it, and a bin on the ones
+ * an admin created. A role still held by accounts cannot be deleted (the
+ * server refuses it too) - move those accounts first.
+ */
+function ManageRolesModal({ roles, users, onAddRole, onDeleteRole, onClose }) {
+  const [name, setName] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [confirming, setConfirming] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const countOf = (roleName) => (users || []).filter((u) => u.role === roleName).length;
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const custom = (roles || []).filter(isDeletableRole).sort(byName);
+  const builtIn = (roles || []).filter((r) => !isDeletableRole(r)).sort(byName);
+
+  const submitAdd = async (e) => {
+    e.preventDefault();
+    const clean = name.trim().replace(/\s+/g, " ");
+    if (!clean) return;
+    if ((roles || []).some((r) => r.name.toLowerCase() === clean.toLowerCase())) { toast.error(`"${clean}" already exists`); return; }
+    setAdding(true);
+    const v = await onAddRole(clean);
+    setAdding(false);
+    if (v) setName("");
+  };
+  const doDelete = async (roleName) => {
+    setDeleting(true);
+    const ok = await onDeleteRole(roleName);
+    setDeleting(false);
+    if (ok) setConfirming(null);
+  };
+
+  const row = "flex items-center gap-3 px-3 py-2 rounded-lg";
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label="Manage roles" className="bg-white rounded-xl shadow-2xl w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Manage roles</h3>
+            <p className="text-xs text-slate-500 mt-0.5">Add a role, or delete one nobody uses.</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close"><X size={18} /></button>
+        </div>
+
+        {onAddRole && (
+          <form onSubmit={submitAdd} className="flex items-center gap-2 px-5 py-3 border-b border-slate-100">
+            <input
+              type="text"
+              maxLength={60}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="New role name"
+              aria-label="New role name"
+              className="flex-1 min-w-0 px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-500/20 text-slate-800 placeholder:text-slate-400"
+            />
+            <button type="submit" disabled={adding || !name.trim()} className="inline-flex items-center gap-1 bg-primary-600 hover:bg-primary-700 text-white rounded-lg px-3 py-1.5 text-[13px] font-semibold disabled:opacity-50">
+              <Plus size={15} /> {adding ? "Adding..." : "Add"}
+            </button>
+          </form>
+        )}
+
+        <div className="flex-1 min-h-0 overflow-y-auto ua-scroll px-2 py-2">
+          <p className="px-3 pt-1 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Custom roles</p>
+          {custom.length === 0 && <p className="px-3 py-3 text-sm text-slate-400">No custom roles yet.</p>}
+          <ul className="flex flex-col gap-0.5" aria-label="Custom roles">
+            {custom.map((r) => {
+              const n = countOf(r.name);
+              if (confirming === r.name) {
+                return (
+                  <li key={r._id} className={`${row} bg-red-50 text-sm text-red-900`} role="alertdialog" aria-label={`Delete role ${r.name}?`}>
+                    <span className="flex-1 min-w-0 truncate">Delete <b>{r.name}</b>?</span>
+                    <button type="button" onClick={() => setConfirming(null)} className="border border-slate-200 bg-white hover:bg-slate-50 rounded-md px-2.5 py-1 text-[12.5px] font-semibold text-slate-600">Cancel</button>
+                    <button type="button" autoFocus disabled={deleting} onClick={() => doDelete(r.name)} className="bg-red-600 hover:bg-red-700 text-white rounded-md px-2.5 py-1 text-[12.5px] font-semibold disabled:opacity-60">
+                      {deleting ? "..." : "Delete"}
+                    </button>
+                  </li>
+                );
+              }
+              return (
+                <li key={r._id} className={`${row} hover:bg-slate-50`}>
+                  <Shield size={15} className="shrink-0 text-primary-600" />
+                  <span className="flex-1 min-w-0 truncate text-sm font-medium text-slate-800">{r.name}</span>
+                  <span className="shrink-0 text-xs text-slate-500">{n} {n === 1 ? "user" : "users"}</span>
+                  {onDeleteRole && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirming(r.name)}
+                      disabled={n > 0}
+                      title={n > 0 ? `${n} account(s) still use "${r.name}". Move them to another role first.` : `Delete role "${r.name}"`}
+                      aria-label={`Delete role ${r.name}`}
+                      className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-not-allowed"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          {builtIn.length > 0 && (
+            <>
+              <p className="px-3 pt-4 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Built-in roles (cannot be deleted)</p>
+              <ul className="flex flex-col gap-0.5" aria-label="Built-in roles">
+                {builtIn.map((r) => {
+                  const n = countOf(r.name);
+                  return (
+                    <li key={r._id || r.name} className={`${row} text-slate-500`}>
+                      <Shield size={15} className="shrink-0 text-slate-300" />
+                      <span className="flex-1 min-w-0 truncate text-sm">{r.name}</span>
+                      <span className="shrink-0 text-xs">{n} {n === 1 ? "user" : "users"}</span>
+                      <span className="w-7" aria-hidden="true" />
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </div>
+
+        <div className="flex justify-end px-5 py-3 border-t border-slate-100">
+          <button type="button" onClick={onClose} className="border border-slate-200 bg-white hover:bg-slate-50 rounded-lg px-3 py-1.5 text-[13px] font-medium text-slate-700">Done</button>
+        </div>
+      </div>
     </div>
   );
 }
