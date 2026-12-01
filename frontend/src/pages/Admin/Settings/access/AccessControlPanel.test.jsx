@@ -343,6 +343,32 @@ describe("Internal User Management pieces", () => {
     expect(onChangeAccess).toHaveBeenCalled();
   });
 
+  test("the read-only popup switches to what the account does NOT have", async () => {
+    useAdminStore.setState({ users: USERS });
+    render(<UserAccessViewDialog user={USERS[2]} onClose={noop} onChangeAccess={noop} />);
+    expect(await screen.findByText("Hold & Resume")).toBeTruthy();
+    const hasTab = screen.getByRole("tab", { name: /Has access/ });
+    expect(hasTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /No access/ }));
+    expect(screen.getByRole("tab", { name: /No access/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText(/cannot open or do/)).toBeTruthy();
+    // Booking Desk is not given at all; Hold & Resume (Edit) is given, so it is not listed
+    expect(screen.getByText("Booking Desk")).toBeTruthy();
+    expect(screen.queryByText("Hold & Resume")).toBeNull();
+    // Order Tracker is missing every action; FMS is only partly given
+    const tracker = screen.getByText("Order Tracker").closest(".ua-mod-row");
+    expect(within(tracker).getAllByText(/View|Create|Edit|Delete|Approve/).length).toBe(5);
+    fireEvent.click(hasTab);
+    expect(screen.getByText("Hold & Resume")).toBeTruthy();
+  });
+
+  test("a full-access account has nothing missing", async () => {
+    useAdminStore.setState({ users: USERS });
+    render(<UserAccessViewDialog user={USERS[4]} onClose={noop} onChangeAccess={noop} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /No access/ }));
+    expect(screen.getByText("Nothing is missing")).toBeTruthy();
+  });
+
   test("the read-only popup says when an account has no access", async () => {
     useAdminStore.setState({ users: USERS });
     render(<UserAccessViewDialog user={USERS[3]} onClose={noop} onChangeAccess={noop} />);

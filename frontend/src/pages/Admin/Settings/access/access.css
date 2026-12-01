@@ -122,3 +122,33 @@ html.dark .ua-dd-btn { background: #1a2232; border-color: #3f4a60; color: #e2e8f
 html.dark .ua-dd-btn .ua-dd-count { color: #9cc6ff; background: rgb(59 130 246 / .2); }
 html.dark .ua-dd-btn.open { border-color: #3b82f6; box-shadow: 0 0 0 3px rgb(59 130 246 / .25); }
 html.dark .ua-scroll::-webkit-scrollbar-thumb { background: #4a5872; }
+
+/* read-only view: Has access / No access switch, and the "not given" chips */
+.ua-seg { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 9px; background: #e2e8f0; }
+.ua-seg-pill { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 7px; background: #fff;
+  box-shadow: 0 1px 2px rgb(15 23 42 / .12); transition: transform .2s ease; }
+.ua-seg[data-on="missing"] .ua-seg-pill { transform: translateX(100%); }
+.ua-seg-btn { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 10px;
+  border-radius: 7px; font-size: 12.5px; font-weight: 600; color: #64748b; white-space: nowrap; transition: color .15s; }
+.ua-seg-btn[aria-selected="true"] { color: #1d4ed8; }
+.ua-seg[data-on="missing"] .ua-seg-btn[aria-selected="true"] { color: #dc2626; }
+.ua-seg-n { min-width: 18px; height: 17px; padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  color: #475569; background: #f1f5f9; }
+.ua-seg-btn[aria-selected="true"] .ua-seg-n { color: #1d4ed8; background: #dbeafe; }
+.ua-seg[data-on="missing"] .ua-seg-btn[aria-selected="true"] .ua-seg-n { color: #dc2626; background: #fee2e2; }
+.ua-act-chip.off { color: #b91c1c; background: #fef2f2; border-style: dashed; border-color: #fecaca; }
+.ua-act-chip.off .ck { background: #fee2e2; color: #dc2626; }
+.ua-mod-ico.ua-mod-ico-off { background: #fef2f2; color: #ef4444; }
+.ua-off-badge { color: #b91c1c; background: #fef2f2; border: 1px solid #fee2e2; }
+html.dark .ua-seg { background: #303b50; }
+html.dark .ua-seg-pill { background: #232e42; box-shadow: 0 1px 2px rgb(0 0 0 / .4); }
+html.dark .ua-seg-btn { color: #8d9bb2; }
+html.dark .ua-seg-btn[aria-selected="true"] { color: #9cc6ff; }
+html.dark .ua-seg[data-on="missing"] .ua-seg-btn[aria-selected="true"] { color: #fca5a5; }
+html.dark .ua-seg-n { color: #a8b5c8; background: #1d2534; }
+html.dark .ua-seg-btn[aria-selected="true"] .ua-seg-n { color: #9cc6ff; background: rgb(59 130 246 / .2); }
+html.dark .ua-seg[data-on="missing"] .ua-seg-btn[aria-selected="true"] .ua-seg-n { color: #fca5a5; background: rgb(239 68 68 / .18); }
+html.dark .ua-act-chip.off { color: #fca5a5; background: rgb(239 68 68 / .08); border-color: rgb(248 113 113 / .35); }
+html.dark .ua-act-chip.off .ck { background: rgb(239 68 68 / .2); color: #fca5a5; }
+html.dark .ua-mod-ico.ua-mod-ico-off { background: rgb(239 68 68 / .14); color: #f87171; }
+html.dark .ua-off-badge { color: #fca5a5; background: rgb(239 68 68 / .12); border-color: rgb(248 113 113 / .3); }

@@ -75,11 +75,14 @@ export function UserAccessViewDialog({ user: picked, onClose, onChangeAccess, ca
   const { registry, roles, error, retry } = useAccessData(!!user);
   const role = user ? roleOfUser(user, roles) : null;
   const rules = useMemo(() => registry?.rules ?? {}, [registry]);
+  const [tab, setTab] = useState("granted");
+  useEffect(() => { setTab("granted"); }, [user?._id]);
   const map = useMemo(() => (user && registry ? userAccessMap(user, role, rules, registry) : new Map()), [user, role, rules, registry]);
 
   const fullAccess = isFullAccessRole(role);
   const customerOnly = user ? isCustomerOnlyUser(user, role) : false;
-  const granted = registry
+  /** Sections -> modules -> sub-modules with the actions that pass `pick`; empty ones drop out. */
+  const listBy = (pick) => (registry
     ? sectionsFor(registry, "all").map((s) => ({
       ...s,
       modules: s.modules
@@ -87,12 +90,16 @@ export function UserAccessViewDialog({ user: picked, onClose, onChangeAccess, ca
         .map((m) => ({
           ...m,
           subs: m.submodules
-            .map((sub) => ({ ...sub, granted: sub.actions.filter((a) => has(map, idOf(m.key, sub.key), a)) }))
+            .map((sub) => ({ ...sub, granted: sub.actions.filter((a) => pick(has(map, idOf(m.key, sub.key), a))) }))
             .filter((sub) => sub.granted.length),
         }))
         .filter((m) => m.subs.length),
     })).filter((s) => s.modules.length)
-    : [];
+    : []);
+  const granted = listBy((on) => on);
+  // A full-access role holds everything, so nothing is missing.
+  const missing = fullAccess ? [] : listBy((on) => !on);
+  const countOf = (list) => list.reduce((n, s) => n + s.modules.length, 0);
 
   const first = user ? displayName(user).split(" ")[0] : "";
   return (
@@ -115,9 +122,25 @@ export function UserAccessViewDialog({ user: picked, onClose, onChangeAccess, ca
               <X size={20} />
             </button>
           </header>
-          <div className="shrink-0 px-5 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-100 text-[12.5px] text-slate-500 flex items-center gap-2">
-            <Eye size={14} className="shrink-0" />
-            <span>What {first} can open and do. Read-only{canChange ? <> — use <b className="text-slate-700">Access</b> to change it.</> : "."}</span>
+          <div className="shrink-0 px-5 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-100 text-[12.5px] text-slate-500 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <span className="flex items-center gap-2 min-w-0">
+              {tab === "granted" ? <Eye size={14} className="shrink-0" /> : <Lock size={14} className="shrink-0" />}
+              <span>
+                {tab === "granted" ? <>What {first} can open and do.</> : <>What {first} cannot open or do.</>}
+                {" "}Read-only{canChange ? <> — use <b className="text-slate-700">Access</b> to change it.</> : "."}
+              </span>
+            </span>
+            {registry && (
+              <div role="tablist" aria-label="Show" className="ua-seg" data-on={tab}>
+                <span className="ua-seg-pill" aria-hidden="true" />
+                <button type="button" role="tab" aria-selected={tab === "granted"} onClick={() => setTab("granted")} className="ua-seg-btn">
+                  <Check size={13} strokeWidth={2.5} /> Has access <span className="ua-seg-n">{countOf(granted)}</span>
+                </button>
+                <button type="button" role="tab" aria-selected={tab === "missing"} onClick={() => setTab("missing")} className="ua-seg-btn">
+                  <Lock size={12} /> No access <span className="ua-seg-n">{countOf(missing)}</span>
+                </button>
+              </div>
+            )}
           </div>
           {!registry ? (
             <Loading error={error} retry={retry} onClose={onClose} />
@@ -128,7 +151,54 @@ export function UserAccessViewDialog({ user: picked, onClose, onChangeAccess, ca
                   <ShieldCheck size={16} /> Full-access role: {first} has every permission in both panels.
                 </div>
               )}
-              {granted.length ? granted.map((s) => {
+              {tab === "missing" ? (
+                missing.length ? missing.map((s) => {
+                  const Icon = SECTION_ICON[s.key] || LayoutGrid;
+                  return (
+                    <section key={s.key} className="flex flex-col gap-3">
+                      <span className="ua-sec-label"><span className="ua-sec-ico"><Icon size={14} /></span>{s.label}</span>
+                      <div className="flex flex-col gap-3">
+                        {s.modules.map((m) => {
+                          const MIcon = moduleIcon(m);
+                          // Nothing at all in this module: every sub-module, every action.
+                          const noneAtAll = m.subs.length === m.submodules.length
+                            && m.subs.every((sub) => sub.granted.length === sub.actions.length);
+                          return (
+                            <div key={m.key} className="ua-mod-card">
+                              <div className="ua-mod-head">
+                                <span className="ua-mod-ico ua-mod-ico-off"><MIcon size={16} /></span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold text-[14px] text-slate-900">{m.label}</div>
+                                  {m.description && <div className="text-xs text-slate-500 truncate">{m.description}</div>}
+                                </div>
+                                <span className="ua-off-badge shrink-0 text-[11px] font-medium rounded-full px-2 py-0.5">
+                                  {noneAtAll ? "No access" : "Partly"}
+                                </span>
+                              </div>
+                              {m.subs.map((sub) => (
+                                <div key={sub.key} className="ua-mod-row">
+                                  <span className="text-[13px] font-medium text-slate-500">{sub.label}</span>
+                                  <span className="flex flex-wrap justify-end gap-1">
+                                    {sub.granted.map((a) => (
+                                      <span key={a} className="ua-act-chip off"><span className="ck"><X size={9} strokeWidth={3} /></span>{ACTION_LABELS[a] || a}</span>
+                                    ))}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                }) : (
+                  <div className="flex flex-col items-center justify-center text-center py-14 px-6">
+                    <span className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mb-4"><ShieldCheck size={28} /></span>
+                    <h4 className="text-base font-bold text-slate-900">Nothing is missing</h4>
+                    <p className="text-sm text-slate-500 mt-1 max-w-xs">{displayName(user)} can open and do everything{customerOnly ? " in the Customer Portal" : " in both portals"}.</p>
+                  </div>
+                )
+              ) : granted.length ? granted.map((s) => {
                 const Icon = SECTION_ICON[s.key] || LayoutGrid;
                 return (
                   <section key={s.key} className="flex flex-col gap-3">
