@@ -112,7 +112,10 @@ describe('by customer name', () => {
   test('an unmatched name returns nothing, and zero counts', async () => {
     const { ids, meta } = await search('Zebra Crossing Co');
     assert.deepEqual(ids, []);
-    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0 });
+    // `standaloneIndents` joined the meta when the desk started listing
+    // bookings with no order rows (modules/sales/standaloneBookings.js); an
+    // unmatched search has none of those either.
+    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, standaloneIndents: 0 });
   });
 
   test('regex characters are matched literally', async () => {

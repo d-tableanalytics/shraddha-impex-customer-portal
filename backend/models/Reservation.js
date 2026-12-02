@@ -101,5 +101,16 @@ const reservationSchema = new mongoose.Schema({
 reservationSchema.index({ customerId: 1 });
 reservationSchema.index({ status: 1 });
 reservationSchema.index({ expiryDate: 1 });
+/**
+ * The Sales Desk's standalone-booking query: every OPEN indent, by its indent
+ * id (modules/sales/standaloneBookings.js).
+ *
+ * `status` leads because it is the selective half - open indents are a small
+ * slice of the collection, where `indentNumber` is set on nearly every
+ * confirmed row - and this prefix also serves `openIndentsByOrder`, which
+ * matches a list of indent numbers with the same status pair. Without it the
+ * desk's list would scan the reservations on every load.
+ */
+reservationSchema.index({ status: 1, indentNumber: 1 });
 
 export default mongoose.model('Reservation', reservationSchema);

@@ -129,9 +129,14 @@ export const SalesDesk = () => {
       siTeam: siTeamOf(b) || "-",
       date: b.date ? new Date(b.date).toLocaleDateString() : "-",
       poStatus: b.locked ? "PO Generated" : "PO Pending",
+      // The same extra fact the badge shows on screen, so a spreadsheet of the
+      // desk can be read without it.
+      bookingType: b.standaloneIndent ? "Pending Indent" : "Booked",
       poNumber: b.poNumber || "-",
       lineCount: b.lineCount ?? 0,
-      totalQuantity: b.totalQuantity ?? 0,
+      // Confirmed units. An em dash, not a 0, for a booking that never booked
+      // anything — see the note on the Qty column.
+      totalQuantity: b.standaloneIndent ? "—" : (b.totalQuantity ?? 0),
       // The booking quantity bifurcation, from the server (utils/
       // bookingBifurcation.js). An em dash where the server sent none, never a
       // zero — a spreadsheet cell reading 0 is a claim, and "not known" is not
@@ -148,6 +153,7 @@ export const SalesDesk = () => {
       { key: "siTeam", label: "SI Team" },
       { key: "date", label: "Date" },
       { key: "poStatus", label: "PO Status" },
+      { key: "bookingType", label: "Booking Type" },
       { key: "poNumber", label: "PO Number" },
       { key: "lineCount", label: "Items" },
       { key: "totalQuantity", label: "Qty" },
@@ -369,6 +375,24 @@ export const SalesDesk = () => {
                   </td>
                   <td className="px-5 py-4">
                     <PoStatusBadge locked={b.locked} poNumber={b.poNumber} />
+                    {/*
+                      STANDALONE INDENT — nothing on this booking was covered by
+                      stock, so it has no order rows at all and exists only as an
+                      indent. Its own badge rather than a different PO status:
+                      the PO is still pending, which is true and is what the
+                      badge above says; this is the separate fact that there is
+                      nothing to dispatch yet. Read from the server's flag, not
+                      inferred from a zero quantity — "never booked at all" and
+                      "zero booked right now" look identical in a 0.
+                    */}
+                    {b.standaloneIndent && (
+                      <span
+                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap"
+                        title="No stock covered any line on this booking — the whole request is on indent."
+                      >
+                        Pending Indent
+                      </span>
+                    )}
                     {/* MSIL indent lines the supply check held for Convert / Cancel. */}
                     {b.awaitingDecision > 0 && (
                       <span
@@ -388,7 +412,16 @@ export const SalesDesk = () => {
                   </td>
                   <td className="px-5 py-4 font-medium text-slate-600">{b.poNumber || "—"}</td>
                   <td className="px-5 py-4 text-center font-bold text-slate-700">{b.lineCount}</td>
-                  <td className="px-5 py-4 text-center font-bold text-slate-700">{b.totalQuantity}</td>
+                  {/*
+                    Qty is CONFIRMED units. A standalone booking has none, and
+                    an em dash says so without claiming a zero: the quantity the
+                    customer asked for is in Total Booking / Pending Indent
+                    beside it, and printing 0 here reads as "we booked none of
+                    it" rather than "none of it could be booked".
+                  */}
+                  <td className="px-5 py-4 text-center font-bold text-slate-700">
+                    {b.standaloneIndent ? <span className="text-slate-400">—</span> : b.totalQuantity}
+                  </td>
                   <td className="px-5 py-4 text-center font-bold text-slate-800 tabular-nums">
                     {b.totals?.totalBookedQty ?? "—"}
                   </td>

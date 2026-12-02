@@ -438,3 +438,72 @@ describe("the Sales Desk drawer's three tables", () => {
     expect(within(indentsTable()).getByText("47")).toBeTruthy();
   });
 });
+
+/**
+ * A WHOLE-STANDALONE BOOKING — the one the Sales Desk could not show at all.
+ *
+ * Stock covered none of it, so the server shapes the booking from its own
+ * reservations and `selected.lines` IS every material on the request. All
+ * Bookings must therefore NOT also append the standalone rows: they are the
+ * same materials, and printing each twice in one table is precisely the
+ * double-count the invariant above exists to prevent.
+ */
+describe("a booking where nothing was booked at all", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useUserStore.setState({ user: { _id: "a1", role: "Super Admin", permissions: ["*"] }, loading: false });
+    api.get.mockResolvedValue({ data: { data: [] } });
+    render(<MemoryRouter><SalesBookingDrawer /></MemoryRouter>);
+  });
+
+  const STANDALONE_ONLY = booking({
+    orderId: "BO-2026-000009",
+    status: "Pending Indent",
+    standaloneIndent: true,
+    totals: { booked: 0, indent: 33, total: 33 },
+    lines: [
+      { id: "s1", skuCode: "SKU-ZERO", msilCode: "M-SKU-ZERO", bookedQty: 25, confirmedQty: 0, pendingQty: 25, status: "Pending Indent", allocations: [] },
+      { id: "s2", skuCode: "SKU-ZERO2", msilCode: "M-SKU-ZERO2", bookedQty: 8, confirmedQty: 0, pendingQty: 8, status: "Pending Indent", allocations: [] },
+    ],
+    indent: {
+      indentNumber: "PI-2026-000009",
+      totalQuantity: 33,
+      standaloneCount: 2,
+      standaloneQuantity: 33,
+      lines: [
+        indentLine("SKU-ZERO", 25, true, "Impact Socket Set 10pc"),
+        indentLine("SKU-ZERO2", 8, true, "Hex Key Set 9pc"),
+      ],
+    },
+  });
+
+  test("🔴 no SKU is listed twice in All Bookings", () => {
+    open(STANDALONE_ONLY);
+    expect(timesListed(allBookingsTable(), "SKU-ZERO")).toBe(1);
+    expect(timesListed(allBookingsTable(), "SKU-ZERO2")).toBe(1);
+  });
+
+  test("the appended standalone rows are suppressed — the draft already is them", () => {
+    open(STANDALONE_ONLY);
+    expect(screen.queryAllByTestId("all-bookings-standalone-row")).toHaveLength(0);
+  });
+
+  test("the Indents table still lists the whole open indent", () => {
+    open(STANDALONE_ONLY);
+    expect(timesListed(indentsTable(), "SKU-ZERO")).toBe(1);
+    expect(timesListed(indentsTable(), "SKU-ZERO2")).toBe(1);
+  });
+
+  test("it says why the items cannot be edited", () => {
+    open(STANDALONE_ONLY);
+    expect(screen.getByText(/Nothing on this booking was covered by stock/)).toBeTruthy();
+  });
+
+  test("a MIXED booking still appends its standalone rows", () => {
+    // The suppression is for the whole-standalone case only; a booking with
+    // some order rows still needs its indent-only materials shown there.
+    open(booking());
+    expect(screen.queryAllByTestId("all-bookings-standalone-row").length).toBeGreaterThan(0);
+    expect(timesListed(allBookingsTable(), "SKU-ZERO")).toBe(1);
+  });
+});

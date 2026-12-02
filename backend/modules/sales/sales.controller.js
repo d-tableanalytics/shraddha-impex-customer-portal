@@ -10,6 +10,9 @@ import { assertBookingEditable, isPlaceholderPo } from '../../utils/bookingLock.
 import { hasPermission, PERMISSIONS } from '../../middlewares/rbac.js';
 import { boxKey, currentBoxNumbers, shapeBooking, pricingSummary } from './booking.shape.js';
 import {
+  standaloneReservationsByBooking, shapeStandaloneBookings, loadStandaloneBooking,
+} from './standaloneBookings.js';
+import {
   quoteBooking, applyPricing, applyManualPricing, valueBooking, valueIndentLines,
 } from './pricing.service.js';
 import { PRICE_TYPES, normalisePriceType } from '../../config/pricing.js';
@@ -53,6 +56,34 @@ import { getBookingHistory as readBookingHistory } from './bookingHistory.servic
 const loadBooking = async (orderId, session = null) => {
   const opts = session ? { session } : {};
   return Order.find({ orderId }, null, opts).sort(LINE_ORDER);
+};
+
+/**
+ * Refuse a WRITE aimed at a standalone indent booking, with the reason.
+ *
+ * Every write below loads its rows from `orders` and `assertBookingEditable`
+ * answers 404 when there are none. That was unambiguous while a booking with no
+ * order rows was also a booking the desk could not see — "not found" was simply
+ * true. It is not any more: the desk lists standalone indent bookings now, so a
+ * desk user can be looking at one while the server tells them it does not
+ * exist.
+ *
+ * The refusal itself is right and stays: there are no order rows to amend, no
+ * confirmed units to put on a PO, and inventing either is exactly what must not
+ * happen. Only the explanation changes — 409, because nothing is missing and
+ * nothing is locked; the booking has no booked items for this action to act on.
+ *
+ * Returns true when it has already answered the request.
+ */
+const denyIfStandalone = async (orderId, res, verb) => {
+  const standalone = await loadStandaloneBooking(orderId);
+  if (!standalone) return false;
+  res.status(409).json({
+    success: false,
+    message: `Nothing on booking ${orderId} was booked from stock — the whole request is on indent, `
+      + `so there are no booked items to ${verb}. Work it from the Indents section instead.`,
+  });
+  return true;
 };
 
 // Audit writing lives in utils/auditLog.js — see recordAudit().
@@ -142,6 +173,26 @@ const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null } 
     moq: await bookingMoq(req, rows),
     value: includePricing ? await valueBooking({ rows, indentBySku }) : null,
   });
+};
+
+/**
+ * The open indent, line by line, for a STANDALONE booking's drawer.
+ *
+ * The same section `shapedWithValue` builds, reached by the other door: there
+ * are no order rows to hand `openIndentLinesFor`, so it is called with an empty
+ * set. Every line is standalone by construction - there is nothing in Booking
+ * Items for any of them to belong to - which is exactly what it reports.
+ *
+ * Returned as the `Map` the shaper expects, keyed by booking id, so the list
+ * path can pass several and the detail path one without two shapes.
+ */
+const standaloneIndentLines = async (orderId, req) => {
+  const raw = await openIndentLinesFor(orderId, { rows: [] });
+  if (!raw?.lines?.length) return null;
+  const lines = mayPrice(req.user)
+    ? await valueIndentLines({ rows: [], lines: raw.lines })
+    : raw.lines;
+  return new Map([[orderId, { ...raw, lines }]]);
 };
 
 /**
@@ -311,6 +362,41 @@ const buildQuantityAmendedEmail = ({ customerName, orderId, editorName, journeyH
 // Profile fallback for phone/location — shared with order.controller.
 
 /**
+ * The desk's search term, translated for the RESERVATIONS a standalone booking
+ * is made of.
+ *
+ * The same five things are searchable, by a different route on each:
+ *
+ *   Booking ID    the reservation stores the INDENT id, so the term is
+ *                 converted (`BO-2026-42` → `PI-2026-42`) and both are matched
+ *                 — a desk searching either id finds the booking.
+ *   SKU           on the reservation already.
+ *   PO number     likewise, once one is raised against the indent.
+ *   Customer /    neither the company nor the customer name is stamped on a
+ *   Company       reservation, so these can only be matched through the user
+ *   SI Team       ids the caller already looked up. That one list covers the
+ *                 customer (`customerId`) and the staff member who placed it
+ *                 (`reservedBy`), which is the SI Team column.
+ *
+ * Null when there is no search, so the caller asks for everything.
+ */
+const standaloneSearch = (term, matchedUserIds = []) => {
+  if (!term) return null;
+  const asIndent = new RegExp(term.source.replace(/^BO-/i, 'PI-'), term.flags);
+  return {
+    $or: [
+      { indentNumber: term },
+      { indentNumber: asIndent },
+      { skuCode: term },
+      { poNumber: term },
+      ...(matchedUserIds.length
+        ? [{ customerId: { $in: matchedUserIds } }, { reservedBy: { $in: matchedUserIds } }]
+        : []),
+    ],
+  };
+};
+
+/**
  * GET /api/v1/sales/bookings?status=pending|generated|all&search=
  * Bookings grouped by orderId. Defaults to those still awaiting a PO.
  * `search` matches booking id, SKU, PO number, company or customer name.
@@ -325,21 +411,27 @@ export const getBookings = async (req, res, next) => {
     // real customer name be searched at all: "A.K. Motors (P) Ltd" is a regex
     // syntax error unescaped, and its "." would match any character.
     const term = containsMatch(search);
-    if (term) {
-      /**
-       * BY CUSTOMER NAME, as the desk's Customer Name column shows it.
-       *
-       * That column is read live from the customer's user record (the Customer
-       * Master name, else the contact person, see customerNameOf on the desk),
-       * not stamped on the booking, so the booking rows alone cannot answer
-       * it: the customers whose name matches are looked up first and their
-       * bookings joined by `user`. The profile's company rides along because
-       * the Company Name column prefers it over the booking's stamped copy.
-       */
-      const customers = await User.find(
+    /**
+     * BY CUSTOMER NAME, as the desk's Customer Name column shows it.
+     *
+     * That column is read live from the customer's user record (the Customer
+     * Master name, else the contact person, see customerNameOf on the desk),
+     * not stamped on the booking, so the booking rows alone cannot answer
+     * it: the customers whose name matches are looked up first and their
+     * bookings joined by `user`. The profile's company rides along because
+     * the Company Name column prefers it over the booking's stamped copy.
+     *
+     * Looked up ONCE and used twice — the order-backed bookings below and the
+     * standalone ones, which have no stamped company or customer name of their
+     * own and can only be matched through this list.
+     */
+    const matchedUserIds = term
+      ? (await User.find(
         { $or: [{ customerName: term }, { user: term }, { company: term }] },
         '_id',
-      ).lean();
+      ).lean()).map((c) => c._id)
+      : [];
+    if (term) {
       query.$or = [
         { orderId: term },
         { skuCode: term },
@@ -347,7 +439,7 @@ export const getBookings = async (req, res, next) => {
         { poNumber: term },
         // The SI Team column: the staff member who placed the booking.
         { createdByName: term },
-        ...(customers.length ? [{ user: { $in: customers.map((c) => c._id) } }] : []),
+        ...(matchedUserIds.length ? [{ user: { $in: matchedUserIds } }] : []),
       ];
     }
 
@@ -388,18 +480,43 @@ export const getBookings = async (req, res, next) => {
       })(),
     );
 
+    /*
+     * STANDALONE INDENT BOOKINGS — the ones with no order rows at all.
+     *
+     * A request stock could not cover writes no `Order` row (see
+     * `runConfirmBooking`), so `Order.find` above cannot return it and the desk
+     * never showed it. They are loaded from the reservations instead and shaped
+     * into the SAME booking object, so everything below this line — the counts,
+     * the tabs, the sort — treats them identically.
+     *
+     * No de-duplication is needed and none is done: `standaloneReservationsByBooking`
+     * drops every booking id that exists in `orders`, so the two sources
+     * partition the desk. A partial booking is shaped from its rows, once.
+     */
+    const standalone = await attachCustomerDetails(
+      await shapeStandaloneBookings(
+        await standaloneReservationsByBooking({ match: standaloneSearch(term, matchedUserIds) }),
+        { includePricing: mayPrice(req.user) },
+      ),
+    );
+    const everything = [...all, ...standalone];
+
     // Counts come from the UNFILTERED set (search still applies) so the tabs
     // keep showing the same totals whichever one is selected — otherwise
     // "PO Generated" would read 0 while the Pending tab was open.
     const meta = {
-      total: all.length,
-      pendingPo: all.filter((b) => !b.locked).length,
-      generated: all.filter((b) => b.locked).length,
+      total: everything.length,
+      pendingPo: everything.filter((b) => !b.locked).length,
+      generated: everything.filter((b) => b.locked).length,
+      // How many of the above have nothing booked at all. Its own figure
+      // because "requests we cannot fulfil yet" is a thing the desk works
+      // through, and it is invisible in the other two.
+      standaloneIndents: standalone.length,
     };
 
-    let bookings = all;
-    if (scope === 'pending') bookings = all.filter((b) => !b.locked);
-    else if (scope === 'generated') bookings = all.filter((b) => b.locked);
+    let bookings = everything;
+    if (scope === 'pending') bookings = everything.filter((b) => !b.locked);
+    else if (scope === 'generated') bookings = everything.filter((b) => b.locked);
 
     // Newest first; grouping above loses the sort order of the flat rows.
     bookings.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -415,6 +532,21 @@ export const getBookingDetail = async (req, res, next) => {
   try {
     const rows = await loadBooking(req.params.orderId);
     if (!rows.length) {
+      /*
+       * No order rows is not the same as no booking. A standalone indent
+       * booking has none by construction, and the drawer has to open on it -
+       * otherwise the desk lists a row it cannot be used to work.
+       */
+      const standalone = await loadStandaloneBooking(req.params.orderId, {
+        includePricing: mayPrice(req.user),
+        indentLinesByOrder: await standaloneIndentLines(req.params.orderId, req),
+      });
+      if (standalone) {
+        return res.status(200).json({
+          success: true,
+          data: (await attachCustomerDetails([standalone]))[0],
+        });
+      }
       return res.status(404).json({ success: false, message: 'Booking not found.' });
     }
     res.status(200).json({
@@ -939,6 +1071,11 @@ const runUpdateItems = async (req, session) => {
 
 export const updateBookingItems = async (req, res, next) => {
   try {
+    // Before the transaction: a standalone indent booking has no lines to
+    // amend, and saying so is more use than "Booking not found" about a
+    // booking the desk is showing. See denyIfStandalone.
+    if (await denyIfStandalone(req.params.orderId, res, 'amend')) return;
+
     // Stock and lines in one transaction; a write conflict with a booking of
     // the same SKU is retried, ledger postings wait for the commit. See
     // utils/transaction.js.
@@ -1042,6 +1179,7 @@ export const raisePo = async (req, res, next) => {
   try {
     const { orderId } = req.params;
     const rows = await loadBooking(orderId);
+    if (!rows.length && await denyIfStandalone(orderId, res, 'raise a PO against')) return;
     // Re-uses the edit guard: an already-raised PO cannot be overwritten by a
     // second raise unless the caller can override the lock.
     assertBookingEditable(rows, req.user);

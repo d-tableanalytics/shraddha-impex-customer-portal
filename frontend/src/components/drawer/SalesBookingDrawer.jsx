@@ -206,10 +206,27 @@ export const SalesBookingDrawer = () => {
    * The server enforces both independently; these only decide what the screen
    * offers.
    */
-  const reopenable = canEditBooking(user, selected);
-  const editable = canAmendBookingItems(user, selected);
+  /**
+   * A STANDALONE INDENT BOOKING HAS NO ORDER ROWS TO EDIT.
+   *
+   * Stock covered none of it, so `runConfirmBooking` wrote no `Order` document
+   * and every line exists only as a reservation. The item table, the quantity
+   * fields and Raise PO all operate on order rows, and the server's own write
+   * paths load the booking from `orders` — so each of them would answer "not
+   * found" on a booking the desk is now, correctly, showing.
+   *
+   * Offering a control that is certain to fail is worse than not offering it,
+   * so the item-level affordances are closed here with a reason. Nothing about
+   * the INDENT is closed: the Indents table, its MSIL Convert / Cancel and the
+   * promised-date controls act on the reservations, which are exactly what this
+   * booking is made of.
+   */
+  const standaloneIndent = Boolean(selected.standaloneIndent);
+
+  const reopenable = canEditBooking(user, selected) && !standaloneIndent;
+  const editable = canAmendBookingItems(user, selected) && !standaloneIndent;
   const showBoxNo = canViewLineItemBoxNo(user);
-  const mayRaise = canRaisePo(user, selected);
+  const mayRaise = canRaisePo(user, selected) && !standaloneIndent;
   const mayPrice = canViewPricing(user);
   const pricing = selected.pricing || null;
   /**
@@ -297,6 +314,24 @@ export const SalesBookingDrawer = () => {
   const standaloneRows = indentRows.filter((l) => l.isStandalone);
   const standaloneCount = standaloneRows.length;
   const standaloneQty = standaloneRows.reduce((n, l) => n + (l.quantity || 0), 0);
+
+  /**
+   * WHICH STANDALONE ROWS ALL BOOKINGS HAS TO APPEND — AND WHEN IT MUST NOT.
+   *
+   * The rows above are appended to All Bookings because they have no order row
+   * to represent them there. On a booking where SOME lines booked, that is
+   * exactly right: `draft` holds the lines that did, these are the ones that
+   * did not, and together they are the whole request.
+   *
+   * On a booking where NOTHING booked, it is exactly wrong. The server shapes
+   * such a booking from its own reservations, so `selected.lines` — and with
+   * it `draft` — already IS every material on the request. Appending the
+   * standalone rows on top would print each SKU twice in the same table, which
+   * is the one thing the desk must never do with a booking.
+   *
+   * So: append only what the draft does not already stand for.
+   */
+  const appendedStandaloneRows = standaloneIndent ? [] : standaloneRows;
 
   const dirty =
     JSON.stringify(draft.map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity }))) !==
@@ -1647,7 +1682,7 @@ export const SalesBookingDrawer = () => {
                       of what this material is, so the column still totals to
                       the booking without counting anything twice.
                     */}
-                    {standaloneRows.map((line) => (
+                    {appendedStandaloneRows.map((line) => (
                       <tr
                         key={`standalone-${line.reservationId || line.skuCode}`}
                         className="align-top bg-amber-50/30"
@@ -1721,11 +1756,21 @@ export const SalesBookingDrawer = () => {
                 </table>
               </div>
 
-              {standaloneRows.length > 0 && (
+              {standaloneCount > 0 && (
                 <div className="px-5 py-3 border-t border-amber-100 bg-amber-50/40 text-xs text-amber-800">
-                  {standaloneCount} material(s) ({standaloneQty} pc) are on indent only — stock
-                  covered none of them, so they have no order row and cannot be edited here. They
-                  are listed in full under Indents below.
+                  {standaloneIndent ? (
+                    <>
+                      Nothing on this booking was covered by stock: all {standaloneCount} material(s)
+                      ({standaloneQty} pc) are on indent, so the booking has no order rows and its
+                      items cannot be edited here. They are listed in full under Indents below.
+                    </>
+                  ) : (
+                    <>
+                      {standaloneCount} material(s) ({standaloneQty} pc) are on indent only — stock
+                      covered none of them, so they have no order row and cannot be edited here. They
+                      are listed in full under Indents below.
+                    </>
+                  )}
                 </div>
               )}
 

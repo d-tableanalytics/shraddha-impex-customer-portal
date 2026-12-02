@@ -44,6 +44,7 @@ import User from '../../models/User.js';
 import { bookingStatusOf, stageLabel } from '../../utils/bookingLifecycle.js';
 import { isPlaceholderPo, isPoGenerated } from '../../utils/bookingLock.js';
 import { indentIdFor, QTY_EDIT_ACTIONS } from '../../utils/bookingJourney.js';
+import { STANDALONE_STATUS } from './standaloneBookings.js';
 
 const MINUTE = 60 * 1000;
 const OPEN_INDENT = ['Pending', 'Partially Confirmed'];
@@ -163,10 +164,41 @@ const CONFIRMATION = /^Reservation (\S+): confirmed (\d+), pending (\d+) \(reque
  */
 export const getBookingHistory = async (orderId, { includePricing = false } = {}) => {
   const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
-  if (!rows.length) return null;
-
-  const customerId = rows[0].user;
   const indentNumber = indentIdFor(orderId);
+
+  /**
+   * A STANDALONE INDENT BOOKING HAS NO ORDER ROWS, AND STILL HAS A HISTORY.
+   *
+   * `runConfirmBooking` writes an `Order` row only for a line stock could
+   * cover, so a request it could cover none of exists purely as reservations
+   * under this booking's `PI-…` id. This used to `return null` on that, which
+   * the route turns into a 404 — correct while the Sales Desk could not show
+   * such a booking at all, and wrong now that it lists them: the desk would
+   * offer View History on a row and be told the booking does not exist.
+   *
+   * Everything below already copes with an empty `rows` — every use of it is a
+   * map, filter or flatMap that answers emptily, and the events it would have
+   * contributed (allocations, the PO, status changes) genuinely did not happen.
+   * What it cannot do without is the three facts read off `rows[0]`: who the
+   * customer is, who placed it, and when. Those are on the reservations, which
+   * is where the booking actually lives.
+   */
+  const standaloneLines = rows.length
+    ? []
+    : await Reservation.find({ indentNumber }).sort({ createdAt: 1, _id: 1 }).lean();
+  // Neither an order nor an indent: there is no such booking.
+  if (!rows.length && !standaloneLines.length) return null;
+
+  const anchor = rows[0] || null;
+  const firstIndent = standaloneLines[0] || null;
+
+  const customerId = anchor ? anchor.user : firstIndent.customerId;
+  /** Who placed it, when it was not the customer. `reservedBy` is the stamp. */
+  const placedById = anchor
+    ? anchor.createdBy
+    : (firstIndent.reservedBy && String(firstIndent.reservedBy) !== String(customerId)
+      ? firstIndent.reservedBy
+      : null);
   // The confirmation stamps the booking lines and the reservations it fully
   // confirmed with the same instant, which is what links those reservations
   // (they carry no indent number) back to this booking.
@@ -193,7 +225,11 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
   const rids = reservations.map((r) => r.reservationId).filter(Boolean);
   const ownRids = new Set(own.map((r) => r.reservationId));
 
-  const placedAt = earliest(rows.map((r) => r.orderTimestamp || r.date || r.createdAt)) || rows[0].createdAt;
+  const placedAt = earliest(rows.map((r) => r.orderTimestamp || r.date || r.createdAt))
+    || anchor?.createdAt
+    || earliest(standaloneLines.map((r) => r.confirmedAt || r.reservationDate || r.createdAt))
+    || firstIndent?.createdAt
+    || null;
   const poTimes = rows.map((r) => r.poGeneratedAt).filter(Boolean);
   const allocTimes = rows.flatMap((r) => (r.allocations || []).map((a) => a.at)).filter(Boolean);
   const skus = [...new Set([...rows.map((r) => r.skuCode), ...reservations.map((r) => r.skuCode)])];
@@ -223,7 +259,7 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
         // Written by whoever pressed Confirm: the customer, or the Sales
         // Person / Admin who placed the booking for them (stamped on the rows
         // as createdBy). Either is this booking's confirmation.
-        user: { $in: [customerId, ...(rows[0].createdBy ? [rows[0].createdBy] : [])] },
+        user: { $in: [customerId, ...(placedById ? [placedById] : [])] },
         remarks: { $in: rids.map((id) => new RegExp(`^Reservation ${escapeRegex(id)}:`)) },
       },
       {
@@ -248,6 +284,7 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
 
   // Who did what: every actor named by any record, in one query.
   const userIds = new Set([
+    placedById,
     ...audits.map((a) => a.user),
     ...statusEvents.map((e) => e.changedBy),
     ...rows.map((r) => r.poGeneratedBy),
@@ -730,7 +767,14 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
   ];
 
   const live = rows.filter((r) => r.status !== 'Cancelled');
-  const status = bookingStatusOf(rows);
+  /*
+   * `bookingStatusOf([])` is null - it ranks order-row statuses and there are
+   * none. A standalone booking's status is its indent's: open while anything
+   * is still outstanding, otherwise whatever closed it.
+   */
+  const status = rows.length
+    ? bookingStatusOf(rows)
+    : (ownIndents.some((r) => OPEN_INDENT.includes(r.status)) ? STANDALONE_STATUS : (firstIndent?.status || null));
   const atBooking = confirmations.length
     ? {
       requested: sum(confirmations, (c) => c.requested),
@@ -744,7 +788,7 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       orderId,
       indentNumber: ownIndents.length || atBooking?.pending ? indentNumber : null,
       customerName: customer?.customerName || customer?.user || null,
-      company: customer?.company || rows[0].company || null,
+      company: customer?.company || anchor?.company || null,
       poNumber: realPo,
       poRaisedAt: confirmation?.at || null,
       poRaisedBy: confirmation?.actor || null,
@@ -758,9 +802,17 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       // the customer's behalf, as STORED on the booking (models/Order.js) —
       // not inferred from the audit trail or the viewer. Null when the
       // customer placed it themselves.
-      siTeam: rows[0].createdBy
-        ? { name: rows[0].createdByName || null, role: rows[0].createdByRole || null, email: rows[0].createdByEmail || null }
-        : null,
+      siTeam: (() => {
+        // Stamped on the booking for an order-backed one. A standalone booking
+        // has no row to carry the stamp, so the actor is resolved from
+        // `reservedBy` through the same user map every other actor uses.
+        if (anchor?.createdBy) {
+          return { name: anchor.createdByName || null, role: anchor.createdByRole || null, email: anchor.createdByEmail || null };
+        }
+        if (!placedById) return null;
+        const u = users.get(String(placedById));
+        return { name: u?.user || u?.name || null, role: u?.role || null, email: u?.email || null };
+      })(),
       totals: {
         atBooking,
         allocated: sum(rows.flatMap((r) => (r.allocations || []).filter((x) => x.status !== 'Cancelled')), (x) => x.quantity),

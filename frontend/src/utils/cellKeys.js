@@ -52,6 +52,26 @@ import { canAction, hasPermission } from "./permissions";
  * list instead of letting everyone through. A cell admits a user holding ANY of
  * its keys, as on the server (backend utils/roleResolver.js satisfiesCell).
  */
+/**
+ * The flat permission keys that ADMIT a user to each Customer Portal matrix cell.
+ *
+ * A COPY of every customer-portal sub-module in backend/config/moduleRegistry.js
+ * - its `actions` plus its `legacy<Action>` lists, which is exactly what
+ * `keysAdmittingOn` returns there. backendMirrors.test.js compares the two, so
+ * a registry change fails the build until it is copied here.
+ *
+ * ADMITTING, NOT GRANTING. Several cells list more keys than ticking the box
+ * hands out: ticking Product Details -> View grants `view_product_content`
+ * alone, but a role holding `manage_inventory_master` has always reached that
+ * screen and still does. Getting in and being granted are different questions -
+ * see the `legacyView` note at the top of the registry - and this file answers
+ * the first one, because that is what a route guard asks.
+ *
+ * Used only when the server sent no `grants` (an older backend, or a login
+ * response without them): the route guards then answer from the permission
+ * list instead of letting everyone through. A cell admits a user holding ANY of
+ * its keys, as on the server (backend utils/roleResolver.js satisfiesCell).
+ */
 export const CELL_KEYS = {
   "customer_portal.dashboard": { view: ["view_dashboard"] },
   "customer_portal.create_booking": { view: ["view_create_booking", "view_all_bookings", "create_order"], create: ["create_order"] },
@@ -68,7 +88,7 @@ export const CELL_KEYS = {
   "inventory.master": { view: ["view_inventory"], create: ["manage_inventory_master"], edit: ["manage_inventory_master"], delete: ["delete_sku"] },
   "inventory.health": { view: ["view_inventory_health"] },
   "inventory.ledger": { view: ["view_stock_ledger"] },
-  "inventory.indent_assignment": { view: ["view_indent_assignment", "assign_indent_stock"], create: ["assign_indent_stock"], edit: ["assign_indent_stock"] },
+  "inventory.indent_assignment": { view: ["view_indent_assignment", "assign_indent_stock"], create: ["assign_indent_allocation", "assign_indent_stock"], edit: ["amend_indent_allocation", "assign_indent_stock"] },
   "inventory.imports": { view: ["view_inventory_import"], create: ["manage_inventory_master", "post_stock_in"] },
   "inventory.product_content": { view: ["view_product_content", "manage_inventory_master"], create: ["manage_inventory_master"], edit: ["manage_inventory_master"], delete: ["manage_inventory_master"] },
   "inventory.brands": { view: ["view_brands", "configure_inventory"], create: ["configure_inventory"], edit: ["configure_inventory"], delete: ["configure_inventory"] },
