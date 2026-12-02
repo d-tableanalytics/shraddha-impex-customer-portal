@@ -57,6 +57,39 @@
  * they are permissioned separately because the business separates them, but
  * they contribute no sidebar entry. The nav builder skips them.
  *
+ * ─────────────────────────────────────────────────────────────────────────
+ * `legacyView` - READ ACCESS THAT A TICK NO LONGER GRANTS
+ * ─────────────────────────────────────────────────────────────────────────
+ *
+ * Several sub-modules used to spell their View cell with a WRITE key, because
+ * the screen had no read-only key of its own:
+ *
+ *     product_content: { view: ['manage_inventory_master'],
+ *                        edit: ['manage_inventory_master'] }
+ *
+ * Ticking View therefore granted the key that authorises POST, PATCH and
+ * DELETE. "View only" was not expressible for those screens, and unticking Edit
+ * revoked nothing while View stayed ticked. That is the defect this field
+ * closes: every View cell now names a key that grants READING AND NOTHING ELSE.
+ *
+ * Changing a cell's keys would normally orphan every role already stored with
+ * it - an Inventory Manager holding `manage_inventory_master` would stop being
+ * admitted to Product Details until somebody re-seeded the roles collection.
+ * `legacyView` is what makes the change need no migration at all:
+ *
+ *     actions:    { view: ['view_product_content'], edit: [...] }
+ *     legacyView: ['manage_inventory_master']
+ *
+ *   - TICKING View grants `view_product_content` only. The write key is not
+ *     handed out, so a View-only role cannot write. This is `keysForGrant`.
+ *   - ADMITTING a reader accepts either. A role that already holds
+ *     `manage_inventory_master` keeps the screen, the sidebar entry and the
+ *     route, with no change to its stored grants. This is `viewKeysFor`.
+ *
+ * So it is read-only in one direction on purpose: a legacy key opens a door it
+ * has always opened, and can never be acquired by ticking a box.
+ *
+ * ─────────────────────────────────────────────────────────────────────────
  * `hidden: true` means the screen EXISTS but is not offered in the sidebar yet.
  * Different from `path: null`, and worth its own flag: the route is real and
  * can be reached deliberately, it is simply not finished enough to advertise.
@@ -164,22 +197,41 @@ export const MODULES = [
         label: 'Create Booking',
         path: '/orders/new',
         icon: 'PlusCircle',
-        // Two keys because two audiences reach the same screen: a customer
-        // booking for themselves, and the desk booking on their behalf.
+        /*
+         * Two audiences reach the same screen: a customer booking for
+         * themselves, and the desk booking on their behalf - so the desk's key
+         * admits a reader as well as this screen's own.
+         *
+         * View used to BE `create_order`, which meant ticking View on the
+         * booking form granted the right to submit it. It grants a read key
+         * now; `legacyView` keeps every account that reaches this screen today
+         * reaching it, including a Customer whose stored role predates the key.
+         */
         actions: {
-          view: ['create_order', 'view_all_bookings'],
+          view: ['view_create_booking'],
           create: ['create_order'],
         },
+        /*
+         * Both are ADMITTERS, never grants. `view_all_bookings` used to sit in
+         * the `view` list, which meant migrating any role that already reached
+         * this screen - a Customer, through `create_order` - would tick View and
+         * compile it straight back out as the sales DESK's key. A customer
+         * handed `view_all_bookings` reads every other customer's bookings.
+         */
+        legacyView: ['view_all_bookings', 'create_order'],
       },
       {
         key: 'bulk_upload',
         label: 'Bulk Upload',
         path: '/orders/bulk-upload',
         icon: 'UploadCloud',
+        // As Create Booking above: View reads the screen, Create submits it,
+        // and both old keys admit without ever being granted.
         actions: {
-          view: ['create_order', 'view_all_bookings'],
+          view: ['view_create_booking'],
           create: ['create_order'],
         },
+        legacyView: ['view_all_bookings', 'create_order'],
       },
       {
         key: 'booking_history',
@@ -295,10 +347,18 @@ export const MODULES = [
         key: 'pricing',
         label: 'Customer Pricing',
         path: null,
-        // Edit is CHANGING the schedule (Inventory Master -> Update Stock ->
-        // Pricing, and the SKU Pricing import) - a separate grant from reading
-        // it, since every booking priced afterwards picks up the new figure.
-        actions: { view: ['view_pricing'], edit: ['manage_pricing'] },
+        /*
+         * View reads the four tier prices. Edit CHOOSES one for a booking -
+         * `PUT /sales/bookings/:id/pricing`, which was behind `view_pricing`
+         * too, so the View box authorised the write it is supposed to exclude.
+         *
+         * Changing the SCHEDULE is a third thing and has moved to its own cell,
+         * Inventory -> Stock Pricing, because that is the screen it is done on.
+         * `manage_pricing` stays a legacy admitter for the booking price so
+         * nobody who prices bookings today has to wait for a re-seed.
+         */
+        actions: { view: ['view_pricing'], edit: ['set_booking_pricing'] },
+        legacyEdit: ['manage_pricing', 'raise_po'],
       },
     ],
   },
@@ -364,11 +424,26 @@ export const MODULES = [
         label: 'Indent Stock Assignment',
         path: '/inventory/indent-assignment',
         icon: 'Shuffle',
+        /*
+         * View used to be `assign_indent_stock` - the key that performs the
+         * assignment - so a View-only tick could run the FIFO pass, assign,
+         * reassign and cancel. It reads the screen now.
+         */
+        /*
+         * Create GIVES arriving stock to an indent (the FIFO pass and a manual
+         * assignment); Edit MOVES or CANCELS one already given. Both used to be
+         * `assign_indent_stock`, so unticking one left the other's buttons
+         * working. The old key admits to all three actions, so nothing stored
+         * loses access.
+         */
         actions: {
-          view: ['assign_indent_stock'],
-          create: ['assign_indent_stock'],
-          edit: ['assign_indent_stock'],
+          view: ['view_indent_assignment'],
+          create: ['assign_indent_allocation'],
+          edit: ['amend_indent_allocation'],
         },
+        legacyView: ['assign_indent_stock'],
+        legacyCreate: ['assign_indent_stock'],
+        legacyEdit: ['assign_indent_stock'],
       },
       {
         key: 'imports',
@@ -388,12 +463,15 @@ export const MODULES = [
         label: 'Product Details',
         path: '/admin/product-details',
         icon: 'Images',
+        // View was `manage_inventory_master`, which is also what every write on
+        // this screen (and on Inventory Master beside it) asks for.
         actions: {
-          view: ['manage_inventory_master'],
+          view: ['view_product_content'],
           create: ['manage_inventory_master'],
           edit: ['manage_inventory_master'],
           delete: ['manage_inventory_master'],
         },
+        legacyView: ['manage_inventory_master'],
       },
       {
         /**
@@ -410,12 +488,15 @@ export const MODULES = [
         // the sidebar (removed from the menu 2026-11-16). The route, the API
         // and this permission cell are unchanged.
         hidden: true,
+        // View was `configure_inventory`, which also authorises the brand
+        // writes, the stock locations and the inventory configuration save.
         actions: {
-          view: ['configure_inventory'],
+          view: ['view_brands'],
           create: ['configure_inventory'],
           edit: ['configure_inventory'],
           delete: ['configure_inventory'],
         },
+        legacyView: ['configure_inventory'],
       },
       {
         key: 'adjustments',
@@ -481,6 +562,26 @@ export const MODULES = [
         label: 'Box Numbers',
         path: null,
         actions: { edit: ['manage_box_number'] },
+      },
+      {
+        /**
+         * CHANGING THE PRICE SCHEDULE - the four tier prices on Product.prices,
+         * through Inventory Master -> Update Stock -> Pricing and the SKU
+         * Pricing import.
+         *
+         * A capability rather than a screen, like Box Numbers above, and it
+         * lives under Inventory because that is where it is done. It used to be
+         * the Edit half of Sales Desk -> Customer Pricing, which put two
+         * different authorities in one row: reading what a customer is quoted,
+         * and rewriting what every customer will be quoted from now on.
+         *
+         * Reading the tiers stays where it was (`view_pricing`), and choosing
+         * one for a booking is that row's Edit now (`set_booking_pricing`).
+         */
+        key: 'pricing',
+        label: 'Stock Pricing',
+        path: null,
+        actions: { edit: ['manage_pricing'] },
       },
       {
         key: 'configuration',
@@ -703,10 +804,13 @@ export const MODULES = [
         icon: 'Settings',
         // §37: SLA, calendar and escalation configuration, editable without a
         // deploy. Its own cell so it can be granted apart from working orders.
+        // View was the MANAGE key, so reading the stage masters and rewriting
+        // them were one grant.
         actions: {
-          view: ['manage_o2d_masters'],
+          view: ['view_o2d_masters'],
           edit: ['manage_o2d_masters'],
         },
+        legacyView: ['manage_o2d_masters'],
       },
     ],
   },
@@ -855,11 +959,22 @@ export const MODULES = [
          * sidebar. Deleting your own task and reading everybody's deletions are
          * different powers and now have different keys.
          */
+        // View was the MANAGE key, so looking in the bin also authorised
+        // purging it and restoring out of it.
+        /*
+         * Delete EMPTIES the bin for good; Approve takes a task back OUT of it.
+         * Both were `manage_work_queue_trash`, so the two could not be granted
+         * apart - an account trusted to restore a task was also trusted to
+         * destroy one permanently.
+         */
         actions: {
-          view: ['manage_work_queue_trash'],
-          delete: ['manage_work_queue_trash'],
-          approve: ['manage_work_queue_trash'],
+          view: ['view_work_queue_trash'],
+          delete: ['purge_work_queue_trash'],
+          approve: ['restore_work_queue_trash'],
         },
+        legacyView: ['manage_work_queue_trash'],
+        legacyDelete: ['manage_work_queue_trash'],
+        legacyApprove: ['manage_work_queue_trash'],
       },
       {
         key: 'administration',
@@ -869,10 +984,24 @@ export const MODULES = [
         // ordinary edit/complete for the same reason MANAGE_ORDERS is its own
         // cell on Booking History: undoing or bulk-changing other people's
         // tasks is not the same grant as working your own.
+        /**
+         * `view` is "works the WHOLE queue" - sees every task rather than only
+         * your own, and with it the reassign / verify / move-date / stop
+         * controls. It was a compiled-in list of four ROLE NAMES in
+         * checklist.controller.js and delegation.controller.js, which no amount
+         * of ticking could change; see ADMINISTER_WORK_QUEUE in
+         * config/permissions.js for why it cannot simply reuse
+         * `manage_work_queue` (every task-doer holds that one).
+         */
         actions: {
-          delete: ['manage_work_queue'],
-          approve: ['manage_work_queue'],
+          view: ['administer_work_queue'],
+          // Bulk-deleting other people's tasks and bulk-changing their status
+          // were one key, so the destructive half could not be withheld.
+          delete: ['bulk_delete_work_queue'],
+          approve: ['bulk_update_work_queue'],
         },
+        legacyDelete: ['manage_work_queue'],
+        legacyApprove: ['manage_work_queue'],
       },
     ],
   },
@@ -906,7 +1035,19 @@ export const MODULES = [
          * is for administering the SYSTEM, which is what the two keys left here
          * mean.
          */
-        actions: { view: ['manage_users', 'manage_roles'] },
+        /*
+         * The admin landing page. Its View was the two MANAGE keys, so opening
+         * the panel and administering accounts were the same grant.
+         */
+        actions: { view: ['view_admin_overview'] },
+        /*
+         * The Admin Panel is a landing page for the screens below it, so it
+         * opens for anyone who can see either of them - by the new read keys or
+         * by the MANAGE keys that opened it before the split. Customer
+         * Management is deliberately absent, exactly as it was: the panel is
+         * for administering the SYSTEM, and the customer desk is its own entry.
+         */
+        legacyView: ['view_users', 'view_roles', 'manage_users', 'manage_roles'],
       },
       /*
        * ── TWO USER-MANAGEMENT SCREENS, NOT ONE ────────────────────────────
@@ -940,11 +1081,30 @@ export const MODULES = [
         // has no reason to onboard the businesses we sell to.
         portals: [PORTALS.CUSTOMER],
         actions: {
-          view: ['manage_customer_users', 'manage_users'],
-          create: ['manage_customer_users', 'manage_users'],
-          edit: ['manage_customer_users', 'manage_users'],
-          delete: ['manage_users'],
+          /*
+           * View was `manage_customer_users` OR `manage_users` - and ticking a
+           * cell grants ALL of its keys, so ticking View on the CUSTOMER desk
+           * handed out `manage_users`, the unrestricted account-administration
+           * key. That widened the internal user list for a customer-desk grant.
+           * Each action has its own key now; the old ones still admit, so Sales
+           * keeps the screen it has always had.
+           */
+          view: ['view_customer_users'],
+          create: ['create_customer_users'],
+          edit: ['edit_customer_users'],
+          delete: ['delete_customer_users'],
         },
+        /*
+         * Per ACTION, so the split actually splits. `manage_customer_users` is
+         * what Sales holds today and it admits all three of its writes, exactly
+         * as it did before - but it is no longer handed out by ticking View, so
+         * a read-only grant stays read-only. `manage_users` is the unrestricted
+         * account key and admits everything here including the suspend.
+         */
+        legacyView: ['manage_customer_users', 'manage_users'],
+        legacyCreate: ['manage_customer_users', 'manage_users'],
+        legacyEdit: ['manage_customer_users', 'manage_users'],
+        legacyDelete: ['manage_users'],
       },
       {
         key: 'users',
@@ -970,12 +1130,15 @@ export const MODULES = [
          * `view` keeps `manage_users` so that entry to the screen is unchanged
          * for everyone who has it today.
          */
+        // View was `manage_users`, the key the customer desk's cells also
+        // granted; the three writes already had keys of their own.
         actions: {
-          view: ['manage_users'],
+          view: ['view_users'],
           create: ['create_users'],
           edit: ['edit_users'],
           delete: ['delete_users'],
         },
+        legacyView: ['manage_users'],
       },
       {
         key: 'roles',
@@ -996,12 +1159,14 @@ export const MODULES = [
         // Four keys, for the same reason `users` above has four: one key across
         // all four actions cannot express "may read the matrix, may not rewrite
         // it" - and the matrix is where every other permission is decided.
+        // View was `manage_roles`; the three writes already had their own.
         actions: {
-          view: ['manage_roles'],
+          view: ['view_roles'],
           create: ['create_roles'],
           edit: ['edit_roles'],
           delete: ['delete_roles'],
         },
+        legacyView: ['manage_roles'],
       },
     ],
   },
@@ -1045,6 +1210,48 @@ export const keysForGrant = (moduleKey, submoduleKey, action) => {
   return Array.isArray(keys) ? keys : [];
 };
 
+/** The `legacy<Action>` field name for an action, e.g. view -> legacyView. */
+const LEGACY_FIELD = {
+  view: 'legacyView',
+  create: 'legacyCreate',
+  edit: 'legacyEdit',
+  delete: 'legacyDelete',
+  approve: 'legacyApprove',
+};
+
+/**
+ * The keys that ADMIT somebody to (module, sub-module, action): the cell's own
+ * keys plus any `legacy<Action>` ones.
+ *
+ * The counterpart to `keysForGrant`, and the distinction is the whole point of
+ * the `legacyView` mechanism described at the top of this file:
+ *
+ *     keysForGrant   what TICKING the box hands out      (never a write key)
+ *     keysAdmitting  what GETS YOU IN                    (also the old key)
+ *
+ * Everything that answers "may this user?" - the route guard, the nav filter,
+ * the grants sent to the browser - asks this one. Everything that answers "what
+ * does this tick mean?" - compileGrants, and so the stored role - asks the
+ * other. A key that only ever appears in a `legacy` list can therefore open a
+ * door it has always opened and can never be acquired by ticking a box.
+ */
+export const keysAdmitting = (moduleKey, submoduleKey, action) => {
+  const found = SUBMODULE_INDEX.get(`${moduleKey}.${submoduleKey}`);
+  if (!found) return [];
+  const own = found.submodule.actions?.[action];
+  if (!Array.isArray(own)) return [];
+  const legacy = found.submodule[LEGACY_FIELD[action]];
+  return Array.isArray(legacy) && legacy.length ? [...own, ...legacy] : own;
+};
+
+/** As `keysAdmitting`, for a sub-module OBJECT the caller already holds. */
+export const keysAdmittingOn = (submodule, action) => {
+  const own = submodule?.actions?.[action];
+  if (!Array.isArray(own)) return [];
+  const legacy = submodule[LEGACY_FIELD[action]];
+  return Array.isArray(legacy) && legacy.length ? [...own, ...legacy] : own;
+};
+
 /**
  * Compile a role's grant list into the flat permission set the code enforces.
  *
@@ -1079,6 +1286,10 @@ export const compileGrants = (grants = []) => {
  * matters: the inventory import needs two keys, and a role holding one of them
  * has not earned the tick - showing it as granted would tell the Super Admin
  * this role can run imports when it cannot.
+ *
+ * A `legacy` key is sufficient ON ITS OWN, because it is sufficient to get in:
+ * a role holding `manage_inventory_master` reaches Product Details today, so
+ * migrating it must show that View as ticked rather than silently dropping it.
  */
 export const grantsFromPermissions = (permissionKeys = []) => {
   const held = new Set(permissionKeys);
@@ -1089,6 +1300,8 @@ export const grantsFromPermissions = (permissionKeys = []) => {
     for (const sub of mod.submodules) {
       const actions = availableActions(sub).filter((action) => {
         const keys = sub.actions[action];
+        const legacy = keysAdmittingOn(sub, action).slice(keys.length);
+        if (legacy.some((key) => held.has(key))) return true;
         return wildcard || keys.every((key) => held.has(key));
       });
       if (actions.length) {
@@ -1160,13 +1373,33 @@ export const validateGrants = (grants) => {
   return { grants: clean };
 };
 
-/** Every flat key any cell in the registry can grant. */
+/**
+ * Every flat key any cell in the registry can grant.
+ *
+ * `legacy` keys are deliberately EXCLUDED: nothing in the matrix hands one out,
+ * so a script that asks "which keys can a Super Admin grant" must not be told
+ * about them. `allAdmittingKeys` below is the wider list, for the callers that
+ * want the whole vocabulary the registry recognises.
+ */
 export const allRegistryKeys = () => {
   const keys = new Set();
   for (const mod of MODULES) {
     for (const sub of mod.submodules) {
       for (const action of availableActions(sub)) {
         for (const key of sub.actions[action]) keys.add(key);
+      }
+    }
+  }
+  return [...keys];
+};
+
+/** Every key the registry recognises, grantable or merely still admitting. */
+export const allAdmittingKeys = () => {
+  const keys = new Set(allRegistryKeys());
+  for (const mod of MODULES) {
+    for (const sub of mod.submodules) {
+      for (const action of availableActions(sub)) {
+        for (const key of keysAdmittingOn(sub, action)) keys.add(key);
       }
     }
   }
@@ -1239,9 +1472,12 @@ export default {
   getSubmodule,
   availableActions,
   keysForGrant,
+  keysAdmitting,
+  keysAdmittingOn,
   compileGrants,
   grantsFromPermissions,
   validateGrants,
   allRegistryKeys,
+  allAdmittingKeys,
   registryForClient,
 };

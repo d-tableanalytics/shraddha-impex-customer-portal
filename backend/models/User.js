@@ -77,6 +77,40 @@ const userSchema = new mongoose.Schema({
     default: [],
   },
 
+  /**
+   * PER-USER PERMISSIONS (the User Permissions screen).
+   *
+   *   accessMode 'role'  (default, every existing account) - access is the
+   *                      role's matrix plus `extraGrants`, exactly as before.
+   *   accessMode 'user'  - access is `userGrants` (cells) plus `userPermissions`
+   *                      (flat keys a cell cannot express: a narrowed tick such
+   *                      as manage_customer_users, and non-matrix keys the
+   *                      account held from its role when it was switched). The
+   *                      role is then only a job title and grants nothing.
+   *
+   * The portal-only and domain fences still apply in both modes, and a
+   * full-access role (Super Admin / Admin) stays unrestricted whatever is here
+   * (utils/roleResolver.js resolveUserPermissions).
+   */
+  accessMode: {
+    type: String,
+    enum: ['role', 'user'],
+    default: 'role',
+  },
+  userGrants: {
+    type: [{
+      module: { type: String, required: true },
+      submodule: { type: String, required: true },
+      actions: [{ type: String, enum: ['view', 'create', 'edit', 'delete', 'approve'] }],
+      _id: false,
+    }],
+    default: [],
+  },
+  userPermissions: {
+    type: [String],
+    default: [],
+  },
+
   // ── HRMS roles (AD-3) ───────────────────────────────────────────────────
   // Additive. `role` above is untouched and remains the portal's authority, so
   // every existing check (`req.user.role === 'Admin'`, INVENTORY_ROLES, the

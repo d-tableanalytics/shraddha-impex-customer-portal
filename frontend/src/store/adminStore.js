@@ -157,6 +157,55 @@ export const useAdminStore = create((set, get) => ({
     }
   },
 
+  // ---- Unified Roles & Permissions (both panels on one page) ---------------
+  // Kept apart from `registry` on purpose: that one is this panel's modules
+  // only, and User Management's access modal saves against it.
+  accessRegistry: null,
+  accessLoading: false,
+  accessError: null,
+  /** The account list failed (no user-management access): roles still work. */
+  accessUsersError: null,
+
+  /** Roles, both panels' registry, and the accounts (for the per-role user lists). */
+  fetchAccessControl: async () => {
+    set({ accessLoading: true, accessError: null, accessUsersError: null });
+    const usersReq = adminApi.getUsers()
+      .then((users) => set({ users }))
+      .catch((err) => set({ accessUsersError: err.response?.data?.message || "Failed to load users" }));
+    try {
+      const [roles, accessRegistry] = await Promise.all([adminApi.getRoles(), adminApi.getUnifiedRegistry()]);
+      set({ roles, accessRegistry });
+      await usersReq;
+      set({ accessLoading: false });
+      return true;
+    } catch (err) {
+      set({ accessError: err.response?.data?.message || "Failed to load roles and permissions", accessLoading: false });
+      return false;
+    }
+  },
+
+  /** Save one account's own permissions (both panels). The role then grants nothing. */
+  saveUserPermissions: async (userId, grants) => {
+    try {
+      const updated = await adminApi.updateUserPermissions(userId, grants);
+      set((state) => ({ users: state.users.map((u) => (u._id === userId ? { ...u, ...updated } : u)) }));
+      return { success: true, user: updated };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || "Failed to save permissions" };
+    }
+  },
+
+  /** Save one account's extra access across both panels. */
+  saveUserExtraAccess: async (userId, extraGrants) => {
+    try {
+      const updated = await adminApi.updateUserAccessAllPanels(userId, extraGrants);
+      set((state) => ({ users: state.users.map((u) => (u._id === userId ? { ...u, ...updated } : u)) }));
+      return { success: true, user: updated };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || "Failed to update access" };
+    }
+  },
+
   fetchRoleMatrix: async () => {
     set({ loading: true, error: null });
     try {

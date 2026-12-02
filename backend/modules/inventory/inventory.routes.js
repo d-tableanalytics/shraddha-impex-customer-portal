@@ -98,7 +98,9 @@ router.post('/items/lookup', authorize(PERMISSIONS.VIEW_INVENTORY), lookupItems)
 // removing one is not master-data maintenance. The service refuses outright to
 // delete a SKU anything has ever referenced, so what this permission actually
 // governs is undoing a row created by mistake.
-router.get('/items/available', authorize(PERMISSIONS.MANAGE_INVENTORY_MASTER), checkSkuAvailable);
+// Reads behind Product Details / Inventory Master. The read key admits as
+// well as the manage key, so a View-only grant on those screens works.
+router.get('/items/available', authorize(PERMISSIONS.VIEW_PRODUCT_CONTENT, PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.MANAGE_INVENTORY_MASTER), checkSkuAvailable);
 router.post('/items', authorize(PERMISSIONS.MANAGE_INVENTORY_MASTER), createItem);
 
 router.get('/items/:sku', authorize(PERMISSIONS.VIEW_INVENTORY), getItem);
@@ -109,7 +111,7 @@ router.get('/items/:sku', authorize(PERMISSIONS.VIEW_INVENTORY), getItem);
 router.get('/items/:sku/bookings', authorize(PERMISSIONS.VIEW_INVENTORY), getItemBookings);
 // What would break if this SKU went. Read by the confirmation dialog, so the
 // cost is stated before the click rather than by the refusal after it.
-router.get('/items/:sku/references', authorize(PERMISSIONS.MANAGE_INVENTORY_MASTER), getItemReferences);
+router.get('/items/:sku/references', authorize(PERMISSIONS.VIEW_PRODUCT_CONTENT, PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.MANAGE_INVENTORY_MASTER), getItemReferences);
 router.delete('/items/:sku', authorize(PERMISSIONS.DELETE_SKU), deleteItem);
 // Renaming the CODE. On MANAGE_INVENTORY_MASTER rather than DELETE_SKU because
 // the service already restricts it to SKUs nothing has transacted against, so
@@ -140,14 +142,20 @@ router.patch('/items/:sku/planning', authorize(PERMISSIONS.MANAGE_INVENTORY_MAST
 //
 // The static path sits before the parameterised sibling for the same reason as
 // above; 'adjustments' could otherwise be read as a :sku.
-router.get('/adjustments/reason-codes', authorize(PERMISSIONS.ADJUST_STOCK), getReasonCodes);
+// Reference data for the Adjustments screen's FILTERS as well as its form, so
+// the Adjustments View cell admits it too - a reader whose filter dropdown is
+// empty is the same defect as a reader whose table is.
+router.get('/adjustments/reason-codes', authorize(PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.ADJUST_STOCK), getReasonCodes);
 router.get('/items/:sku/adjust', authorize(PERMISSIONS.ADJUST_STOCK), getAdjustmentPreview);
 router.post('/items/:sku/adjust', authorize(PERMISSIONS.ADJUST_STOCK), postAdjustment);
 
 // SKU pricing — the Pricing side of the same Update Stock dialog. Writes
 // Product.prices only; stock is untouched. MANAGE_PRICING for the read as well,
 // because the tier figures are commercially sensitive and this is the editor.
-router.get('/items/:sku/pricing', authorize(PERMISSIONS.MANAGE_PRICING), getPricing);
+// READING a SKU's four tier prices is what `view_pricing` means, so it admits
+// here; `manage_pricing` stays because it is what the pricing editor holds.
+// The PUT below is unchanged - changing the schedule is the other key.
+router.get('/items/:sku/pricing', authorize(PERMISSIONS.VIEW_PRICING, PERMISSIONS.MANAGE_PRICING), getPricing);
 router.put('/items/:sku/pricing', authorize(PERMISSIONS.MANAGE_PRICING), putPricing);
 
 // ── Stock ledger (M2) ─────────────────────────────────────────────────────
@@ -190,7 +198,9 @@ router.get('/items/:sku/activity', authorize(PERMISSIONS.VIEW_STOCK_LEDGER), get
 //
 // Static and more-specific paths first.
 router.get('/availability', authorize(PERMISSIONS.VIEW_INVENTORY), getAvailabilityBatch);
-router.get('/reconciliation', authorize(PERMISSIONS.CONFIGURE_INVENTORY), getReconciliation);
+// Configuration reads: the Brands/Configuration View cell admits as well as
+// the configure key, so read-only access to those screens actually reads.
+router.get('/reconciliation', authorize(PERMISSIONS.VIEW_BRANDS, PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.CONFIGURE_INVENTORY), getReconciliation);
 router.post('/balances/rebuild', authorize(PERMISSIONS.CONFIGURE_INVENTORY), rebuild);
 router.get('/balances', authorize(PERMISSIONS.VIEW_INVENTORY), listBalances);
 router.get('/balances/:sku', authorize(PERMISSIONS.VIEW_INVENTORY), getBalanceBySku);
@@ -233,7 +243,7 @@ router.get('/reports/health', authorize(PERMISSIONS.VIEW_REPORTS, PERMISSIONS.VI
 router.get('/reports/balances', authorize(PERMISSIONS.VIEW_REPORTS, PERMISSIONS.VIEW_INVENTORY), getBalanceReport);
 router.get('/reports/aging', authorize(PERMISSIONS.VIEW_REPORTS, PERMISSIONS.VIEW_INVENTORY), getAgingReport);
 router.get('/reports/snapshot-comparison', authorize(PERMISSIONS.VIEW_REPORTS, PERMISSIONS.VIEW_INVENTORY), getSnapshotComparison);
-router.get('/reports/snapshots/:runId/validate', authorize(PERMISSIONS.CONFIGURE_INVENTORY), getSnapshotValidation);
+router.get('/reports/snapshots/:runId/validate', authorize(PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.CONFIGURE_INVENTORY), getSnapshotValidation);
 router.get('/reports/snapshots/:runId', authorize(PERMISSIONS.VIEW_INVENTORY), getSnapshot);
 router.get('/reports/snapshots', authorize(PERMISSIONS.VIEW_INVENTORY), listSnapshots);
 router.post('/reports/snapshots', authorize(PERMISSIONS.CONFIGURE_INVENTORY), createSnapshot);
@@ -347,7 +357,7 @@ router.get('/exports/:exportType', authorize(PERMISSIONS.EXPORT_INVENTORY), down
 // screens); mutable only by whoever configures the system.
 // Brand master. Same permission as locations: adding a brand changes every
 // brand list in both portals, which is a configuration decision.
-router.get('/brands', authorize(PERMISSIONS.CONFIGURE_INVENTORY), listBrandsHandler);
+router.get('/brands', authorize(PERMISSIONS.VIEW_BRANDS, PERMISSIONS.CONFIGURE_INVENTORY), listBrandsHandler);
 router.post('/brands', authorize(PERMISSIONS.CONFIGURE_INVENTORY), createBrand);
 router.patch('/brands/:key', authorize(PERMISSIONS.CONFIGURE_INVENTORY), updateBrand);
 router.delete('/brands/:key', authorize(PERMISSIONS.CONFIGURE_INVENTORY), deleteBrand);
@@ -365,15 +375,26 @@ router.post(
 // Which customer indent arriving stock goes to: the FIFO auto-assign on demand,
 // a chosen indent, or moving an allocation between indents. Admin, Sales and
 // the Import Team. See indentAssignment.service.js.
-router.get('/indent-assignment', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), getQueue);
-router.post('/indent-assignment/auto', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), postAuto);
-router.post('/indent-assignment/assign', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), postAssign);
-router.post('/indent-assignment/reassign', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), postReassign);
-router.post('/indent-assignment/cancel', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), postCancelAllocation);
+// The Indent Assignment queue. Its View cell is a read key now, so a role
+// granted View reads the queue without also being able to assign from it.
+router.get('/indent-assignment', authorize(PERMISSIONS.VIEW_INDENT_ASSIGNMENT, PERMISSIONS.ASSIGN_INDENT_STOCK), getQueue);
+/*
+ * GIVING stock to an indent is the Create cell; MOVING or CANCELLING one
+ * already given is Edit. Both used to be `assign_indent_stock` alone, so the
+ * two could not be granted apart. The old key is still accepted on each, so
+ * every account that works this screen today keeps working it.
+ */
+const MAY_ASSIGN = [PERMISSIONS.ASSIGN_INDENT_ALLOCATION, PERMISSIONS.ASSIGN_INDENT_STOCK];
+const MAY_AMEND_ALLOCATION = [PERMISSIONS.AMEND_INDENT_ALLOCATION, PERMISSIONS.ASSIGN_INDENT_STOCK];
+
+router.post('/indent-assignment/auto', authorize(...MAY_ASSIGN), postAuto);
+router.post('/indent-assignment/assign', authorize(...MAY_ASSIGN), postAssign);
+router.post('/indent-assignment/reassign', authorize(...MAY_AMEND_ALLOCATION), postReassign);
+router.post('/indent-assignment/cancel', authorize(...MAY_AMEND_ALLOCATION), postCancelAllocation);
 // PO-wise: every waiting indent under one PO assigned in a single click. Each
 // one goes through the same assign as the individual screen — see
 // poIndentAssignment.service.js.
-router.post('/indent-assignment/po/assign', authorize(PERMISSIONS.ASSIGN_INDENT_STOCK), postAssignPo);
+router.post('/indent-assignment/po/assign', authorize(...MAY_ASSIGN), postAssignPo);
 
 // ── Upcoming stock ────────────────────────────────────────────────────────
 // Ordered but not yet received, with a FIFO allocation to open indents worked
@@ -389,7 +410,7 @@ router.delete('/upcoming/shipments/:id', authorize(PERMISSIONS.MANAGE_INVENTORY_
 router.post('/upcoming/items/delete', authorize(PERMISSIONS.MANAGE_INVENTORY_MASTER), postDeleteSku);
 
 // ── Configuration ─────────────────────────────────────────────────────────
-router.get('/config/history', authorize(PERMISSIONS.CONFIGURE_INVENTORY), getConfigHistory);
+router.get('/config/history', authorize(PERMISSIONS.VIEW_BRANDS, PERMISSIONS.VIEW_INVENTORY, PERMISSIONS.CONFIGURE_INVENTORY), getConfigHistory);
 router.get('/config', authorize(PERMISSIONS.VIEW_INVENTORY), getConfig);
 router.put('/config', authorize(PERMISSIONS.CONFIGURE_INVENTORY), updateConfig);
 

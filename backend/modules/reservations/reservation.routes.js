@@ -47,10 +47,18 @@ router.route('/')
 // Indent History's reads: its View cell (view_orders), the desk's, or ordering.
 router.get('/pending', authorize('view_orders', 'view_all_bookings', 'create_order'), getPendingReservations);
 router.get('/cancelled-count', authorize('view_orders', 'view_all_bookings', 'create_order'), getCancelledCount);
-// Scheduling takes a LIST, so it is not under /:id — an admin sets dates for
+// Scheduling takes a LIST, so it is not under /:id — the desk sets dates for
 // several SKUs of one indent in a single save.
-router.post('/schedule', scheduleIndent);
-router.post('/:id/restore', restoreBackorder);
+/*
+ * Both of these used to be guarded ONLY by an `isSuperAdmin(req.user)` test
+ * inside the handler: a hardcoded admin-only condition the permission matrix
+ * could not reach, so ticking Indent History -> Edit changed nothing and the
+ * two buttons it is supposed to unlock stayed dead for every role but the
+ * wildcard. They are Indent History's Edit cell now (`manage_orders`), which
+ * the wildcard still satisfies, so no administrator loses anything.
+ */
+router.post('/schedule', authorize(PERMISSIONS.MANAGE_ORDERS), scheduleIndent);
+router.post('/:id/restore', authorize(PERMISSIONS.MANAGE_ORDERS), restoreBackorder);
 
 router.route('/:id')
   .put(authorize(...MAY_BOOK), updateReservationQuantity)

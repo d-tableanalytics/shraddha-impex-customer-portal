@@ -11,6 +11,8 @@ import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { allowedBrandModels, allBrandModels, canAccessBrand, brandFilter } from '../../utils/brandAccess.js';
 import { isBookingLocked, canOverrideLock } from '../../utils/bookingLock.js';
 import { hasPermission, PERMISSIONS, isSuperAdmin} from '../../middlewares/rbac.js';
+// Whose bookings a reader gets. Separate question from what they may DO — see utils/dataScope.js.
+import { seesAllRecords } from '../../utils/dataScope.js';
 import { withBoxNoVisibility } from '../../utils/boxNoVisibility.js';
 import { withPricingVisibility } from '../../utils/pricingVisibility.js';
 import { attachBookingValues } from '../../utils/bookingIndentValue.js';
@@ -120,12 +122,38 @@ const deductStockAtomic = async (product, wantQty, session = null, ctx = null) =
 
 export const getOrders = async (req, res, next) => {
   try {
-    // Customers see only their own orders, and only in brands they still have
-    // access to — revoking a brand hides its past bookings too.
-    // Roles holding VIEW_ALL_BOOKINGS (Admin, Sales) see every customer and
-    // every brand, since the sales desk has to process the whole queue.
-    const seesEverything = hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS);
-    const query = seesEverything ? {} : { ...brandFilter(req.user), user: req.user._id };
+    /*
+     * Customers see only their own orders, and only in brands they still have
+     * access to — revoking a brand hides its past bookings too. INTERNAL STAFF
+     * see every customer and every brand, since the desk has to process the
+     * whole queue.
+     *
+     * The test is `seesAllRecords`, not VIEW_ALL_BOOKINGS. Booking History's
+     * View cell compiles to `view_orders`; the desk's compiles to
+     * `view_all_bookings`. Asking the desk's key here meant a role the Super
+     * Admin had ticked Booking History -> View for passed the route guard and
+     * was then handed the CUSTOMER fence — their own bookings, of which a staff
+     * account has none — so the screen loaded empty. See utils/dataScope.js.
+     */
+    const seesEverything = seesAllRecords(req.user);
+    /*
+     * The BRAND fence is unconditional; only the OWNERSHIP fence is not.
+     *
+     * They answer different questions and were tangled into one ternary: a
+     * reader who sees every customer's bookings got `{}`, brand filter and
+     * all. That was harmless while only the wildcard and the desk took that
+     * branch, because neither is brand-scoped — but staff accounts CAN be
+     * scoped to a brand (utils/brandAccess.js: a Koken-only auditor), and
+     * widening who reads org-wide would have quietly taken their brand fence
+     * away with it.
+     *
+     * `brandFilter` returns `{}` for an unscoped account, so this costs nothing
+     * for everyone else.
+     */
+    const query = {
+      ...brandFilter(req.user),
+      ...(seesEverything ? {} : { user: req.user._id }),
+    };
     const orders = await Order.find(query).sort({ createdAt: -1, ...LINE_ORDER });
     // Older rows predate the phone/location stamp; fill them from the
     // customer's profile so the pick list always has a contact to print.
@@ -175,8 +203,9 @@ export const getOrderById = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
     // Owner + brand check. Both answer 404 rather than 403 so this endpoint
-    // cannot be used to probe which order ids or brands exist.
-    const seesEverything = hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS);
+    // cannot be used to probe which order ids or brands exist. Staff read any
+    // booking; a customer reads their own — see utils/dataScope.js.
+    const seesEverything = seesAllRecords(req.user);
     if (!seesEverything) {
       const isOwner = String(order.user) === String(req.user._id);
       if (!isOwner || !canAccessBrand(req.user, order.brand)) {
@@ -431,7 +460,9 @@ export const getBookingStatusTimeline = async (req, res, next) => {
 
     // Same ownership rule as getOrderById, and the same 404 for a booking that
     // is not the caller's — so this cannot be used to probe which ids exist.
-    const seesEverything = hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS);
+    // `seesEverything` also gates the INTERNAL columns below (who changed it,
+    // the notification log), which is the same audience: staff, not customers.
+    const seesEverything = seesAllRecords(req.user);
     if (!seesEverything) {
       const isOwner = String(rows[0].user) === String(req.user._id);
       if (!isOwner || !canAccessBrand(req.user, rows[0].brand)) {
@@ -479,8 +510,8 @@ export const getBookingStatusTimeline = async (req, res, next) => {
  * revise this?" for staff and "what did the supplier change?" for the customer.
  *
  * Ownership follows getBookingStatusTimeline: the customer who owns the booking
- * or anyone holding VIEW_ALL_BOOKINGS, and a 404 for anything else so this
- * cannot be used to probe which booking ids exist.
+ * or any internal staff account (utils/dataScope.js), and a 404 for anything
+ * else so this cannot be used to probe which booking ids exist.
  */
 export const getBookingQuantityHistory = async (req, res, next) => {
   try {
@@ -490,7 +521,7 @@ export const getBookingQuantityHistory = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Booking not found.' });
     }
 
-    const seesEverything = hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS);
+    const seesEverything = seesAllRecords(req.user);
     if (!seesEverything) {
       const isOwner = String(rows[0].user) === String(req.user._id);
       if (!isOwner || !canAccessBrand(req.user, rows[0].brand)) {

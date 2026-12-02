@@ -17,6 +17,8 @@ import { recordStockMovement } from '../../utils/dualWrite.js';
 import { reportStockDiscrepancy } from '../../utils/stockInvariant.js';
 import { msilAppliesTo } from '../../utils/msilVisibility.js';
 import { hasPermission, PERMISSIONS, isSuperAdmin} from '../../middlewares/rbac.js';
+// Whose indents a reader gets. Separate question from what they may DO — see utils/dataScope.js.
+import { seesAllRecords } from '../../utils/dataScope.js';
 import { enforceMoq, moqError } from '../../utils/moq.js';
 import { sendIndentRaisedMails, sendBookingMails } from '../../utils/indentMail.js';
 import { supplyCheckNow, holdForDecision } from '../inventory/indentAvailability.service.js';
@@ -200,15 +202,21 @@ export const getReservations = async (req, res, next) => {
   }
 };
 
-// Backorders: quantities that could not be fulfilled at confirmation time.
-//
-// Anyone holding VIEW_ALL_BOOKINGS — Admin AND Sales — sees every customer's
-// indents; customers see only their own. Keyed off the permission rather than
-// `role === 'Admin'`, which is what had Sales working the whole booking queue
-// on the sales desk while Indent History showed them only their own rows.
+/*
+ * Backorders: quantities that could not be fulfilled at confirmation time.
+ *
+ * INTERNAL STAFF see every customer's indents; customers see only their own.
+ *
+ * This used to ask VIEW_ALL_BOOKINGS — the sales DESK's key. Indent History's
+ * own View cell compiles to `view_orders`, so a role the Super Admin had ticked
+ * it for passed the route guard and was then held to indents it owns, of which
+ * a staff account has none: the screen opened and showed nothing. The ownership
+ * fence is a question about WHOSE records, which is what utils/dataScope.js
+ * answers; what a reader may DO with an indent is unchanged below.
+ */
 export const getPendingReservations = async (req, res, next) => {
   try {
-    const seesEverything = hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS);
+    const seesEverything = seesAllRecords(req.user);
     const filter = { status: { $in: ['Pending', 'Partially Confirmed'] } };
     if (!seesEverything) {
       filter.customerId = req.user._id;
@@ -321,7 +329,9 @@ export const getPendingReservations = async (req, res, next) => {
 export const getCancelledCount = async (req, res, next) => {
   try {
     const filter = { status: { $in: ['Expired', 'Cancelled'] } };
-    if (!hasPermission(req.user, PERMISSIONS.VIEW_ALL_BOOKINGS)) {
+    // The same ownership fence as the list above — the tile and the table must
+    // count the same rows, or Booking History disagrees with itself.
+    if (!seesAllRecords(req.user)) {
       filter.customerId = req.user._id;
     }
     const count = await Reservation.countDocuments(filter);
@@ -365,8 +375,11 @@ const isScheduledForLater = (date) => {
  */
 export const scheduleIndent = async (req, res, next) => {
   try {
-    if (!isSuperAdmin(req.user)) {
-      return res.status(403).json({ success: false, message: 'Only an admin can schedule an indent.' });
+    // Indent History -> Edit (`manage_orders`), enforced on the route as well.
+    // Kept here as defence in depth, now asking the permission rather than the
+    // role, so the matrix is what decides.
+    if (!hasPermission(req.user, PERMISSIONS.MANAGE_ORDERS)) {
+      return res.status(403).json({ success: false, message: 'You do not have permission to schedule an indent.' });
     }
 
     const items = Array.isArray(req.body?.items) ? req.body.items : null;
@@ -491,8 +504,9 @@ export const scheduleIndent = async (req, res, next) => {
 
 export const restoreBackorder = async (req, res, next) => {
   try {
-    if (!isSuperAdmin(req.user)) {
-      return res.status(403).json({ success: false, message: 'Only an admin can move a indent to the selection list.' });
+    // Indent History -> Edit (`manage_orders`), as on the route above.
+    if (!hasPermission(req.user, PERMISSIONS.MANAGE_ORDERS)) {
+      return res.status(403).json({ success: false, message: 'You do not have permission to move an indent to the selection list.' });
     }
 
     // bookingCcEmails is selected because the notification below copies the

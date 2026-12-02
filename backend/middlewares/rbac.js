@@ -32,6 +32,7 @@
  */
 
 import { recordDenied } from '../utils/deniedAccess.js';
+import { isAccountActive, denyAccount } from '../utils/accountStatus.js';
 import {
   PERMISSIONS,
   INVENTORY_ROLES,
@@ -68,8 +69,23 @@ export { can, menuFor, grantsForUser };
 export const permissionsFor = (user) => resolveUserPermissions(user);
 
 /** True when the user holds the permission (or the Super Admin wildcard). */
-export const hasPermission = (user, permission) =>
-  setHas(permissionsFor(user), permission);
+export const hasPermission = (user, permission) => {
+  /*
+   * Status first, here too.
+   *
+   * This function is not only used by the route guards — controllers and view
+   * builders call it directly (`hasPermission(user, MANAGE_ORDERS) ? ... :
+   * undefined`) to decide which actions to offer and which fields to return.
+   * If it answered from the permission set alone, a suspended account that
+   * somehow reached a controller would still be handed admin-shaped data.
+   *
+   * It costs nothing for the normal case: an Active user falls straight
+   * through to the same `setHas` as before, and the permission sets
+   * themselves are untouched, so reactivation restores every answer.
+   */
+  if (!isAccountActive(user)) return false;
+  return setHas(permissionsFor(user), permission);
+};
 
 /**
  * Is this user unrestricted?
@@ -91,6 +107,25 @@ export const isSuperAdmin = (user) => hasPermission(user, '*');
  */
 export const authorize = (...requiredPermissions) => {
   return (req, res, next) => {
+    /*
+     * ACCOUNT STATUS OUTRANKS EVERY PERMISSION.
+     *
+     * `protect` has already refused a non-Active account, so in the normal
+     * chain this never fires. It is here because the hierarchy must hold at
+     * the level that grants access, not only at the level that authenticates:
+     * any route mounted with authorize() but without protect(), or any caller
+     * that attaches req.user itself, would otherwise evaluate role and
+     * per-user permissions for a suspended account.
+     *
+     * It is checked BEFORE the role test on purpose. A suspended Super Admin
+     * holds '*' and would pass the permission check — the point of the
+     * hierarchy is that nobody reaches that check while not Active.
+     */
+    if (req.user && !isAccountActive(req.user)) {
+      recordDenied(req, requiredPermissions);
+      return denyAccount(res, req.user.status);
+    }
+
     if (!req.user || !req.user.role) {
       return res.status(403).json({ success: false, message: 'Forbidden. No role assigned.' });
     }
@@ -124,6 +159,12 @@ export const authorize = (...requiredPermissions) => {
  */
 export const authorizeModule = (moduleKey, submoduleKey, action) => {
   return (req, res, next) => {
+    // Same first gate as authorize() — see the note there.
+    if (req.user && !isAccountActive(req.user)) {
+      recordDenied(req, `${moduleKey}.${submoduleKey}.${action}`);
+      return denyAccount(res, req.user.status);
+    }
+
     if (!req.user || !req.user.role) {
       return res.status(403).json({ success: false, message: 'Forbidden. No role assigned.' });
     }

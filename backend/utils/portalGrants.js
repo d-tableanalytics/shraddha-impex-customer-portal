@@ -1,5 +1,38 @@
-import { registryForClient, keysForGrant } from '../config/moduleRegistry.js';
+import { registryForClient, keysForGrant, keysAdmitting, getModule, getSubmodule, portalsOf } from '../config/moduleRegistry.js';
 import { currentPortal } from '../config/portal.js';
+import { HRMS_ROLES } from '../shared/permissions/constants.js';
+
+/**
+ * SCOPE: WHICH PORTALS' CELLS A SAVE MAY CHANGE.
+ *
+ * Every helper below takes a `portal` argument that defaults to this
+ * deployment's portal - a save changes only its own cells and keeps the other
+ * portal's as stored. The unified Roles & Permissions screen shows BOTH
+ * portals' modules on one page (same `roles` / `users` documents, one
+ * database), so it sends `scope: 'all'`: `null` here means "every portal", and
+ * the request then decides every cell. Anything that does not send the flag -
+ * the User Management access modal, older clients - keeps the merge.
+ */
+export const ALL_PORTALS_SCOPE = 'all';
+
+export const portalForScope = (scope) => (scope === ALL_PORTALS_SCOPE ? null : currentPortal());
+
+/**
+ * The whole registry, both portals, each module and sub-module tagged with the
+ * portals that serve it - what the unified screen groups its rows by.
+ */
+export const unifiedRegistry = () =>
+  registryForClient(null).map((mod) => {
+    const raw = getModule(mod.key);
+    return {
+      ...mod,
+      portals: portalsOf(raw),
+      submodules: mod.submodules.map((sub) => ({
+        ...sub,
+        portals: portalsOf({ portals: getSubmodule(mod.key, sub.key)?.submodule?.portals ?? raw?.portals }),
+      })),
+    };
+  });
 
 /**
  * A grants save that can only change THIS portal's cells.
@@ -53,13 +86,22 @@ export const mergeServedGrants = (stored = [], incoming = [], portal = currentPo
   }));
 };
 
-/** Every flat key a cell this portal serves can grant. */
+/**
+ * Every flat key a cell this portal serves can grant OR admit through.
+ *
+ * ADMIT matters as much as grant, because this set decides what a save from
+ * this portal may REVOKE from the legacy flat list. A key the matrix no longer
+ * hands out but still honours - `manage_customer_users`, `manage_users`, the
+ * other `legacy` admitters in config/moduleRegistry.js - has to be in here, or
+ * unticking Customer Management would leave the stored flat key behind and the
+ * access would survive its own revocation.
+ */
 export const servedPermissionKeys = (portal = currentPortal()) => {
   const keys = new Set();
   for (const mod of registryForClient(portal)) {
     for (const sub of mod.submodules) {
       for (const action of sub.actions) {
-        for (const key of keysForGrant(mod.key, sub.key, action)) keys.add(key);
+        for (const key of keysAdmitting(mod.key, sub.key, action)) keys.add(key);
       }
     }
   }
@@ -78,11 +120,11 @@ export const mergeServedPermissions = (stored = [], incoming = [], portal = curr
 };
 
 /**
- * CELLS THAT COMPILE TO MORE THAN THEIR LABEL SAYS.
+ * CELLS THAT COMPILE TO MORE THAN THEIR LABEL SAYS - BOTH LISTS NOW EMPTY.
  *
  * A cell lists the keys that ADMIT someone (roleResolver's satisfiesCell is
  * ANY), but compileGrants turns a ticked cell into ALL of its keys. For most
- * cells that is the same thing. For these it is an escalation:
+ * cells that is the same thing. For four of them it was an escalation:
  *
  *   administration.customers  view/create/edit  -> manage_customer_users AND
  *                             manage_users, i.e. full user administration,
@@ -91,27 +133,28 @@ export const mergeServedPermissions = (stored = [], incoming = [], portal = curr
  *                             view_all_bookings, i.e. every customer's bookings.
  *   administration.overview   view -> manage_users AND manage_roles.
  *
- * The real fix is in config/moduleRegistry.js, which is shared-contract code
- * (both repositories, byte-identical). Until then, saves made HERE never store
- * those widening cells:
+ * This file's answer was to refuse to STORE those ticks faithfully: a narrowed
+ * cell was rewritten into one flat key, and a derived one could not be changed
+ * at all. It said so itself - "the real fix is in config/moduleRegistry.js,
+ * which is shared-contract code; until then..."
  *
- *   NARROWED  the tick is stored as the one key it is meant to mean, on the
- *             role's flat `permissions` list, and the widening actions are
- *             stripped from the cell.
- *   DERIVED   the tick cannot be changed from this portal. It follows from
- *             other access (New Booking's View follows its Create; the Admin
- *             Panel follows user or role administration) and whatever is
- *             stored is kept as it is.
+ * THE REAL FIX HAS LANDED. Every View cell in the registry now names a key that
+ * grants reading and nothing else, and the keys that used to widen are
+ * `legacyView` / `legacyCreate` / ... admitters: they open the doors they
+ * always opened and can never be handed out by ticking a box. Customer
+ * Management's three writes have keys of their own, so each is independently
+ * grantable and - the thing narrowing could never do - independently
+ * REVOCABLE.
+ *
+ * So the workaround is retired rather than deleted: the maps are empty, every
+ * consumer below is a no-op over them, and the shape stays so that a future
+ * cell which genuinely needs narrowing has somewhere to go. `matrixRules`
+ * accordingly tells the screen that nothing is narrowed or derived, and the
+ * Customer Portal matrix now saves exactly what an administrator ticked.
  */
-export const NARROWED_CELLS = Object.freeze({
-  'administration.customers': Object.freeze({ actions: ['view', 'create', 'edit'], key: 'manage_customer_users' }),
-});
+export const NARROWED_CELLS = Object.freeze({});
 
-export const DERIVED_CELLS = Object.freeze({
-  'customer_portal.create_booking': Object.freeze(['view']),
-  'customer_portal.bulk_upload': Object.freeze(['view']),
-  'administration.overview': Object.freeze(['view']),
-});
+export const DERIVED_CELLS = Object.freeze({});
 
 const toPlain = (g) => ({ module: g.module, submodule: g.submodule, actions: [...(g.actions || [])] });
 
@@ -199,8 +242,33 @@ export const normaliseExtraGrants = ({ storedGrants = [], incomingGrants = [] },
   return { grants: mergeServedGrants(storedGrants, cells, portal) };
 };
 
+/**
+ * HRMS ROLES <-> HRMS CELLS.
+ *
+ * The Employee Portal also grants HRMS through `User.roles[]` (the employee
+ * record gives every staff account `hrms_employee`). For an account on the
+ * per-user model (accessMode 'user') the User Permissions table is the whole
+ * answer, so each stored HRMS role is shown as - and replaced by - the HRMS
+ * cell that implies it (utils/hrmsAccessBridge.js HRMS_ACCESS_TIERS).
+ */
+export const HRMS_ROLE_CELLS = Object.freeze({
+  [HRMS_ROLES.EMPLOYEE]: 'hrms.access',
+  [HRMS_ROLES.MANAGER]: 'hrms.team',
+  [HRMS_ROLES.HR_ADMIN]: 'hrms.people',
+  [HRMS_ROLES.PAYROLL_ADMIN]: 'hrms.payroll',
+  [HRMS_ROLES.RECRUITER]: 'hrms.hiring',
+  [HRMS_ROLES.IT_ADMIN]: 'hrms.assets',
+  [HRMS_ROLES.AUDITOR]: 'hrms.audit',
+  [HRMS_ROLES.SUPER_ADMIN]: 'hrms.administration',
+});
+
+/** The `view` cells for the HRMS roles an account holds in `User.roles[]`. */
+export const hrmsRoleGrants = (roles = []) => [...new Set((roles || []).map((r) => HRMS_ROLE_CELLS[r]).filter(Boolean))]
+  .map((cell) => { const [module, submodule] = cell.split('.'); return { module, submodule, actions: ['view'] }; });
+
 /** The rules above, as the matrix screen needs them. */
 export const matrixRules = () => ({
+  hrmsRoleCells: { ...HRMS_ROLE_CELLS },
   narrowed: Object.fromEntries(Object.entries(NARROWED_CELLS).map(([k, v]) => [k, { actions: v.actions, key: v.key }])),
   derived: Object.fromEntries(Object.entries(DERIVED_CELLS).map(([k, v]) => [k, [...v]])),
 });
@@ -208,4 +276,5 @@ export const matrixRules = () => ({
 export default {
   servedCellKeys, mergeServedGrants, servedPermissionKeys, mergeServedPermissions,
   normaliseRoleSave, normaliseExtraGrants, matrixRules, NARROWED_CELLS, DERIVED_CELLS,
+  ALL_PORTALS_SCOPE, portalForScope, unifiedRegistry,
 };

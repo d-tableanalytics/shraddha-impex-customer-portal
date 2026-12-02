@@ -1,6 +1,11 @@
 import User from '../../models/User.js';
 import { mergeBrandAccess } from '../../utils/brandRegistry.js';
 import ArchivedUser from '../../models/ArchivedUser.js';
+import {
+  ACCOUNT_STATUS,
+  isAccountActive,
+  enforceDeactivation,
+} from '../../utils/accountStatus.js';
 import { hasPermission, PERMISSIONS } from '../../middlewares/rbac.js';
 import { RoleAssignmentError } from '../../shared/permissions/assignment.js';
 import { isHrmsRoleKey } from '../../shared/permissions/constants.js';
@@ -16,7 +21,8 @@ import {
   can,
 } from '../../utils/roleResolver.js';
 import { validateGrants, compileGrants } from '../../config/moduleRegistry.js';
-import { mergeServedGrants, normaliseExtraGrants } from '../../utils/portalGrants.js';
+import { mergeServedGrants, normaliseExtraGrants, portalForScope } from '../../utils/portalGrants.js';
+import { planUserPermissions } from '../../utils/userPermissions.js';
 import { containsMatch } from '../../utils/searchQuery.js';
 import { MOQ_MODES, normaliseMoqMode, moqConfigFor, isMsilCustomer } from '../../utils/moq.js';
 
@@ -147,7 +153,20 @@ export const resolveMoqConfig = ({ body, isMsil, existing = null }) => {
  * Customers" on its own, and because the obvious attack on a role that can
  * create logins is to create a privileged one.
  */
-const canManageAllUsers = (actor) => hasPermission(actor, PERMISSIONS.MANAGE_USERS);
+/**
+ * Does this actor SEE internal (non-customer) accounts at all?
+ *
+ * The Internal User Management View cell. It used to be askable as
+ * `hasPermission(actor, MANAGE_USERS)`, because `manage_users` was that cell's
+ * View key - and also the key its writes compiled to, so one predicate answered
+ * "sees staff" and "may change staff" at once. Those are different questions
+ * and the registry now gives them different keys. `manage_users` satisfies this
+ * through the cell's `legacyView` list, so nothing reachable today is lost.
+ */
+const seesInternalAccounts = (actor) => can(actor, 'administration', 'users', 'view');
+
+/** May this actor CHANGE an internal account? The Edit cell, not the View one. */
+const canEditInternalAccounts = (actor) => can(actor, 'administration', 'users', 'edit');
 
 const isCustomerAccount = (account) => (account?.role || 'Customer') === 'Customer';
 
@@ -198,9 +217,18 @@ const denyIfRoleCombinationInvalid = (res, role, roles) => {
 const denyIfOutOfScope = (req, res, target, verb, action = 'edit') => {
   const customer = isCustomerAccount(target);
   if (can(req.user, 'administration', customer ? 'customers' : 'users', action)) return false;
+  /*
+   * The wording turns on WHICH screen the actor reaches, not on whether they
+   * hold `manage_users`. Those were the same question while `manage_users` was
+   * Internal User Management's View key; they stopped being the same when View
+   * was split off into `view_users`, and asking the old one told a read-only
+   * user administrator "you can only create customer accounts" - which is both
+   * untrue and the opposite of their actual problem.
+   */
+  const reachesInternal = seesInternalAccounts(req.user);
   let message;
   if (customer) message = `You do not have permission to ${verb} customer accounts.`;
-  else if (canManageAllUsers(req.user)) message = `You do not have permission to ${verb} internal accounts.`;
+  else if (reachesInternal) message = `You do not have permission to ${verb} internal accounts.`;
   else message = `You can only ${verb} customer accounts.`;
   res.status(403).json({ success: false, message });
   return true;
@@ -269,7 +297,7 @@ export const getUsers = async (req, res, next) => {
   try {
     // Scoped in the QUERY, not filtered after the fact: an actor who may only
     // manage customers must not receive staff accounts in the payload either.
-    const scope = canManageAllUsers(req.user) ? {} : { role: 'Customer' };
+    const scope = seesInternalAccounts(req.user) ? {} : { role: 'Customer' };
 
     // -password: the admin list has never had a use for it, and sending every
     // account's credential to a browser on every visit to this screen is a
@@ -430,7 +458,7 @@ export const updateUser = async (req, res, next) => {
       if (blocked) return sendProblem(res, blocked);
     }
 
-    if ('role' in req.body && !canManageAllUsers(req.user) && req.body.role !== 'Customer') {
+    if ('role' in req.body && !canEditInternalAccounts(req.user) && req.body.role !== 'Customer') {
       return res.status(403).json({
         success: false,
         message: 'You can only manage customer accounts, so this account must stay a Customer.',
@@ -507,10 +535,37 @@ export const updateUser = async (req, res, next) => {
         }
         await recordAudit(req.user, 'User Access Changed', `${live.email}: suspended`, req,
           { meta: { userId: String(live._id), before: { status: live.status }, after: { status: 'Suspended' } } });
+        /*
+         * Suspension has to reach the sessions that already exist, not just
+         * the next sign-in. Archiving removes the `users` row and takes the
+         * stored refresh hashes with it, but a LIVE SOCKET authorised at
+         * connect time would otherwise keep streaming to a suspended account
+         * until it happened to disconnect. Done before the archive write so
+         * the socket is cut whatever the write does next.
+         */
+        await enforceDeactivation(User, live._id, req.app?.get?.('io'));
         return suspend(live, updates, res);
       }
 
       const updated = await User.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
+
+      /*
+       * STATUS LEFT ACTIVE (most often Active → Inactive).
+       *
+       * Unlike suspension this keeps the row in `users`, so the stored refresh
+       * sessions survive the write and would go on minting access tokens. The
+       * account could not USE them — `protect` re-reads status on every
+       * request — but it would stay signed in indefinitely, which is not what
+       * "deactivated" means to the administrator who set it. Revoke the
+       * sessions and cut the sockets.
+       *
+       * Roles, grants and individual permissions are untouched, which is what
+       * makes the reverse a single field write: see the reactivation note
+       * below.
+       */
+      if (updated && 'status' in updates && !isAccountActive(updated)) {
+        await enforceDeactivation(User, updated._id, req.app?.get?.('io'));
+      }
 
       /**
        * A MOQ change is audited on its own.
@@ -557,6 +612,30 @@ export const updateUser = async (req, res, next) => {
       return res.status(200).json({ success: true, data: asArchivedRow(merged) });
     }
 
+    /*
+     * REACTIVATION.
+     *
+     * Audited here rather than inside restore() because this is where the
+     * acting administrator is known — restore() is also reached by paths that
+     * have no request user. "Who turned this account back on, and when" is the
+     * other half of the suspension record and has to be answerable from the
+     * same log.
+     *
+     * Note what is NOT done: nothing re-grants anything. The archived document
+     * carried the account's role, extraGrants, userGrants and userPermissions
+     * through suspension untouched, and restore() writes them back as they
+     * were. Access returns because status is Active again and the status gate
+     * stops refusing — the permissions were never removed, only overruled.
+     */
+    await recordAudit(req.user, 'User Access Changed',
+      `${archived.email}: status "${archived.status || ACCOUNT_STATUS.SUSPENDED}" → "${updates.status}" (reactivated)`,
+      req, {
+        meta: {
+          userId: String(archived._id),
+          before: { status: archived.status || ACCOUNT_STATUS.SUSPENDED, role: archived.role },
+          after: { status: updates.status, role: merged.role },
+        },
+      });
     return restore(merged, updates.status, res);
   } catch (error) {
     next(error);
@@ -657,7 +736,7 @@ export const updateUserRole = async (req, res, next) => {
     // Same rule as updateUser: a Sales actor may not change anyone's role, in
     // either direction. This endpoint exists precisely to change roles, so for
     // them it is refused outright rather than scoped.
-    if (!canManageAllUsers(req.user)) {
+    if (!canEditInternalAccounts(req.user)) {
       return res.status(403).json({
         success: false,
         message: 'Only an administrator can change an account role.',
@@ -737,7 +816,7 @@ export const updateUserRole = async (req, res, next) => {
  */
 export const updateUserAccess = async (req, res, next) => {
   try {
-    if (!canManageAllUsers(req.user)) {
+    if (!canEditInternalAccounts(req.user)) {
       return res.status(403).json({
         success: false,
         message: 'Only an administrator can change the extra access on an account.',
@@ -749,8 +828,10 @@ export const updateUserAccess = async (req, res, next) => {
     const { grants: validated, error } = validateGrants(extraGrants || []);
     if (error) return res.status(400).json({ success: false, message: error });
     // Only this portal's cells are this portal's to change; the rest are
-    // dropped here and kept as stored below.
-    const grants = mergeServedGrants([], validated);
+    // dropped here and kept as stored below. The unified Roles & Permissions
+    // screen sends `scope: 'all'` and decides both portals' cells.
+    const portal = portalForScope(req.body?.scope);
+    const grants = mergeServedGrants([], validated, portal);
 
     // Rule 3. Compared against the flat keys, because that is what a grant
     // actually means once resolved - a cell the actor cannot satisfy is a cell
@@ -813,7 +894,7 @@ export const updateUserAccess = async (req, res, next) => {
     const next = normaliseExtraGrants({
       storedGrants: (target.extraGrants || []).map((g) => (g.toObject ? g.toObject() : g)),
       incomingGrants: grants,
-    });
+    }, portal);
     if (next.error) return res.status(400).json({ success: false, message: next.error });
     target.extraGrants = next.grants;
     await target.save({ validateBeforeSave: false });
@@ -834,6 +915,52 @@ export const updateUserAccess = async (req, res, next) => {
         grants: grantsForUser(updated),
       },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PUT /users/:id/permissions - the User Permissions screen.
+ *
+ * Sets the account's OWN permissions for both panels: from this save on, what
+ * is ticked is everything the account holds and its role grants nothing
+ * (accessMode 'user'). See utils/userPermissions.js for what is stored.
+ * Admin-only, like extra access, and scoped per target like every other write.
+ */
+export const updateUserPermissions = async (req, res, next) => {
+  try {
+    if (!canEditInternalAccounts(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only an administrator can change the permissions of an account.' });
+    }
+
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ success: false, message: 'User not found' });
+    if (denyIfOutOfScope(req, res, target, 'change the access of', 'edit')) return;
+    {
+      const blocked = actOnAccountProblem(req.user, target);
+      if (blocked) return sendProblem(res, blocked);
+    }
+    if (denyIfRoleCombinationInvalid(res, target.role, target.roles)) return;
+
+    const plan = planUserPermissions({ actor: req.user, target, incomingGrants: req.body?.grants });
+    if (plan.status) {
+      return res.status(plan.status).json({ success: false, message: plan.message, ...(plan.code ? { code: plan.code } : {}) });
+    }
+
+    target.accessMode = plan.accessMode;
+    target.userGrants = plan.userGrants;
+    target.userPermissions = plan.userPermissions;
+    await target.save({ validateBeforeSave: false });
+
+    const updated = target.toObject();
+    delete updated.password;
+    const permissions = resolveUserPermissions(updated);
+    await recordAudit(req.user, 'User Permissions Changed', `${target.email}: permissions updated`, req, {
+      meta: { userId: String(target._id), before: plan.before, after: { accessMode: plan.accessMode, permissions } },
+    });
+
+    res.status(200).json({ success: true, data: { ...updated, permissions, grants: grantsForUser(updated) } });
   } catch (error) {
     next(error);
   }

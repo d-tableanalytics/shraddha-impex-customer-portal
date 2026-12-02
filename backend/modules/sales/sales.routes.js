@@ -88,19 +88,32 @@ router.patch(
 );
 
 /**
- * Customer pricing. VIEW_PRICING and nothing else — not RAISE_PO, not
- * VIEW_ALL_BOOKINGS.
+ * Customer pricing.
  *
  * The GET is the only response anywhere in the application that carries more
- * than one price for a SKU, so its guard is the fence around the whole price
- * schedule. The PUT is behind the same key because seeing the tiers and
- * choosing between them are one job at the desk.
+ * than one price for a SKU, so VIEW_PRICING is the fence around the whole price
+ * schedule — not RAISE_PO, not VIEW_ALL_BOOKINGS.
+ *
+ * The PUTs used to be behind VIEW_PRICING too, on the reasoning that seeing the
+ * tiers and choosing between them are one job at the desk. They are not one
+ * GRANT: a role ticked Customer Pricing -> View could change what a customer is
+ * charged, and unticking Edit took nothing away. Writing is its own cell now.
  *
  * No ordering subtlety with '/bookings/:orderId' above: that pattern is one
  * path segment, these are two, and Express matches segment by segment.
  */
+const MAY_PRICE_BOOKING = [
+  // The Customer Pricing EDIT cell, plus the two keys that have authorised this
+  // since it shipped — so nobody who prices bookings today has to wait for a
+  // role to be re-seeded. VIEW_PRICING is deliberately NOT here any more: a box
+  // that reads "may see what we charge" must not also change what is charged.
+  PERMISSIONS.SET_BOOKING_PRICING,
+  PERMISSIONS.MANAGE_PRICING,
+  PERMISSIONS.RAISE_PO,
+];
+
 router.get('/bookings/:orderId/pricing', authorize(PERMISSIONS.VIEW_PRICING), getBookingPricing);
-router.put('/bookings/:orderId/pricing', authorize(PERMISSIONS.VIEW_PRICING), setBookingPricing);
-router.put('/bookings/:orderId/pricing/manual', authorize(PERMISSIONS.VIEW_PRICING), setBookingManualPricing);
+router.put('/bookings/:orderId/pricing', authorize(...MAY_PRICE_BOOKING), setBookingPricing);
+router.put('/bookings/:orderId/pricing/manual', authorize(...MAY_PRICE_BOOKING), setBookingManualPricing);
 
 export default router;

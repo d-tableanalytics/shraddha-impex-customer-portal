@@ -1,6 +1,12 @@
 import User from '../../models/User.js';
 import ArchivedUser from '../../models/ArchivedUser.js';
 import {
+  isAccountActive,
+  denyAccount,
+  denialForMissingUser,
+  revokeAllSessions,
+} from '../../utils/accountStatus.js';
+import {
   hashPassword,
   verifyPassword,
   upgradePasswordHash,
@@ -260,7 +266,35 @@ export const refresh = async (req, res, next) => {
     const user = await User.findById(payload.id).select('+refreshTokenHash +refreshSessions');
     if (!user) {
       res.clearCookie(REFRESH_COOKIE_NAME, clearRefreshCookieOptions());
-      return res.status(401).json({ success: false, message: 'Session revoked.' });
+      /*
+       * A suspended account is ARCHIVED, so it arrives here as "no such user".
+       * Say which it was, so the client can show the suspension message rather
+       * than a bare "session revoked" the person cannot act on.
+       */
+      const { code, message } = await denialForMissingUser(ArchivedUser, payload.id);
+      return res.status(401).json({ success: false, code, message });
+    }
+
+    /*
+     * ──  ACCOUNT STATUS, BEFORE THE TOKEN IS HONOURED  ──────────────────────
+     *
+     * THE HOLE THIS CLOSES. Every other entry point checked status; this one
+     * did not. `protect` re-reads the user on each request, so a deactivated
+     * account could not actually DO anything — but it could still come here
+     * every few minutes, present its cookie, and be handed a fresh access
+     * token, rotating its refresh token as it went. The session never died;
+     * it just bounced off the next request. For an account the administrator
+     * believed they had switched off, "cannot act, but stays signed in
+     * indefinitely" is not off.
+     *
+     * Status is therefore read from the DATABASE here and settled before the
+     * token is even compared. On failure the sessions are cleared and the
+     * cookie is expired, so the refresh loop ends rather than repeating.
+     */
+    if (!isAccountActive(user)) {
+      await revokeAllSessions(User, user._id);
+      res.clearCookie(REFRESH_COOKIE_NAME, clearRefreshCookieOptions());
+      return denyAccount(res, user.status);
     }
 
     const presentedHash = hashRefreshToken(presented);
@@ -475,7 +509,7 @@ export const accessVersionOf = (user) => createHash('sha1')
 /** GET /auth/access-version - the fingerprint alone, for cheap polling. */
 export const getAccessVersion = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id || req.user._id).select('role status extraGrants').lean();
+    const user = await User.findById(req.user.id || req.user._id).select('role status extraGrants accessMode userGrants userPermissions').lean();
     if (!user) return res.status(401).json({ success: false, message: 'User not found' });
     res.set('Cache-Control', 'no-store');
     res.status(200).json({ success: true, data: { accessVersion: accessVersionOf(user) } });

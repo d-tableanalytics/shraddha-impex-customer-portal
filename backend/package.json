@@ -20,6 +20,7 @@
     "bench:booking": "node --test --experimental-test-module-mocks --test-concurrency=1 tests/manual/booking-benchmark.mjs",
     "verify:passwords": "node scripts/verify-password-hashing.js",
     "verify:rbac": "node scripts/verify-rbac.js",
+    "verify:view-only": "node scripts/verify-view-only.js",
     "verify:contract": "node scripts/verify-shared-contract.js",
     "verify:msil": "node scripts/verify-msil.js",
     "msil:check": "node scripts/sync-msil.js",

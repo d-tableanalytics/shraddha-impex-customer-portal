@@ -1,12 +1,12 @@
 {
-  "config/moduleRegistry.js": "53f24c7d3d7d4bb5f268f99691cb799bf6447f89a0ac2bc1e862fd72a4e92229",
-  "config/permissions.js": "27ad8cf212b0887bc929143b95d6a0e21ff19fce5bdf8c19418b43a3b742c1f0",
-  "middlewares/auth.js": "deedb10acdba735fa59426cc18bbc436cf1956967b62a5167d8df259d6acffad",
+  "config/moduleRegistry.js": "410746c3b609b8fe364f4662f59b59b0c1022514e10c5413446d9013fd328f31",
+  "config/permissions.js": "0e6ac213065b631867aad84c9bdde0b981659b89e6bc2c4aec5e20b991c3931d",
+  "middlewares/auth.js": "3c29187744fe5c613f208359eb9ae01cb893dd4d1ab9ee55a83d6c34dbca72ce",
   "middlewares/portalGuard.js": "bfbb22d974441a2cec30512530ace7c72949154df43ed264e869bdf9f9091211",
-  "middlewares/rbac.js": "958b61d9970e0d31413fa62ec706312fe68cb93b18f250ae6e4f1da62c26609e",
+  "middlewares/rbac.js": "cedc3d2e28958b0eadf13e6955398e6ee9a9d453843ee58e90412da66b723216",
   "models/Brand.js": "34ccca4337c4c058dbc6c8f51720166e44e0620be4a406cfecf57cde15e29a60",
   "models/Role.js": "679b1e2aed31846c439d0f30cb7c7e6cc6670fabbcd1fee3ffeaf47f1293a281",
-  "models/User.js": "5c5d6c02c4abaa4de16ee090b20f330b23d85abf68b028982c0de8fe0dcf81f8",
+  "models/User.js": "a529385dd5e00439e60da5321528d0dd1837feb5ee08bda73e90e30d18a7d698",
   "shared/permissions/assignment.js": "21b9f340ff03b160ca411497956f861061a6af2beecf3e2115b2d92be0837013",
   "shared/permissions/constants.js": "cbfc334b3f6603d7a85aad0191be12640650cb52e0d17ae56f80a9299cb3ddff",
   "shared/permissions/has-permission.js": "807bb47735dd19f625ff01246e0e5a6a360e35bdb855775432f016c93ff26dfd",
@@ -15,6 +15,6 @@
   "shared/permissions/matrix.js": "67197b3621427b91d53908eae511207d737d575206bcb757b840a118357bedfb",
   "utils/brandRegistry.js": "7284ae7ed412dc54a81bd5bdf4180c3d625e04ae8a0a8bb3ba570f9f9e1b5aae",
   "utils/hrmsRoleGuard.js": "fd597f1ab51273f86d0da4b0ee457b51f9d713548223693a4410225315dabb9b",
-  "utils/roleResolver.js": "102868d395b74f427a007f4841f7edf972fc738337eb7986fb157be9159c204f",
+  "utils/roleResolver.js": "5377522539ba7782836a81953f912fe023c1b640e1ca70a63f44a37cd518376b",
   "utils/tokens.js": "8025d16bd5960a48798e402a2a4a05430b0d8db74c38c5f8b04103731d567cdd"
 }

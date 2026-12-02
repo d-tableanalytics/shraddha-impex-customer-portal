@@ -66,6 +66,20 @@ const VIEWS = [
 export const IndentAssignment = () => {
   const { user } = useUserStore();
   const canConfigure = hasPermission(user, PERMISSIONS.CONFIGURE_INVENTORY);
+  /*
+   * READING THE QUEUE AND WORKING IT ARE DIFFERENT GRANTS.
+   *
+   * This screen's View cell used to compile to `assign_indent_stock` - the key
+   * that performs the assignment - so anybody who could open it could also run
+   * the FIFO pass, hand stock to an indent, move an allocation and cancel one.
+   * View is a read key now (`view_indent_assignment`), which means a reader can
+   * be here holding nothing that the write routes accept.
+   *
+   * So the buttons are gated. Without this the screen would offer four actions
+   * that each come back 403 - the server has always been the authority, and a
+   * button that is certain to fail is a worse answer than no button.
+   */
+  const mayAssign = hasPermission(user, PERMISSIONS.ASSIGN_INDENT_STOCK);
   const { run, isBusy, anyBusy } = useBusyAction();
 
   // Which view of the queue is on screen: the original per-indent one, or the
@@ -380,7 +394,7 @@ export const IndentAssignment = () => {
                   <Button
                     size="sm"
                     onClick={() => autoAssign(sku)}
-                    disabled={!sku.available || anyBusy}
+                    disabled={!mayAssign || !sku.available || anyBusy}
                     loading={isBusy(`auto:${sku.skuCode}`)}
                     title="Give the free stock to the oldest indents first"
                   >
@@ -472,7 +486,7 @@ export const IndentAssignment = () => {
                                   size="xs"
                                   variant="secondary"
                                   onClick={() => assign(sku, i)}
-                                  disabled={!sku.available || tooMuch || Number(value) < 1 || (i.wholeOnly && i.pending > sku.available) || (anyBusy && !isBusy(`assign:${i.id}`))}
+                                  disabled={!mayAssign || !sku.available || tooMuch || Number(value) < 1 || (i.wholeOnly && i.pending > sku.available) || (anyBusy && !isBusy(`assign:${i.id}`))}
                                   loading={isBusy(`assign:${i.id}`)}
                                 >
                                   Assign
@@ -542,7 +556,7 @@ export const IndentAssignment = () => {
                               size="xs"
                               variant="secondary"
                               onClick={() => reassign(sku, a)}
-                              disabled={!moveTo[key] || anyBusy}
+                              disabled={!mayAssign || !moveTo[key] || anyBusy}
                               loading={isBusy(`move:${key}`)}
                             >
                               Move

@@ -152,8 +152,20 @@ describe('saving a role from this portal', () => {
   });
 });
 
-describe('cells that compile to more than their label', () => {
-  test('ticking Customer Management stores manage_customer_users, never manage_users', async () => {
+/**
+ * These used to pin the NARROWING WORKAROUND in utils/portalGrants.js: four
+ * cells compiled to more than their label said, so a save from this portal
+ * refused to store them faithfully - Customer Management was rewritten into one
+ * flat key, and the two booking screens' View could not be changed at all.
+ *
+ * The registry has the real fix now (`legacyView` and friends in
+ * config/moduleRegistry.js): every View cell grants a read key, every Customer
+ * Management action has a key of its own, and the old keys admit without ever
+ * being granted. So the workaround is retired and these assert what replaced
+ * it - the same four escalations, pinned at their source.
+ */
+describe('cells no longer compile to more than their label', () => {
+  test('ticking Customer Management stores the cell, and never grants manage_users', async () => {
     await withServer(app(), async (url) => {
       const admin = await account('Super Admin');
       const res = await post(url, '/api/v1/roles', {
@@ -162,60 +174,98 @@ describe('cells that compile to more than their label', () => {
       }, admin.auth);
       assert.equal(res.status, 201, JSON.stringify(res.body));
       const role = await Role.findOne({ name: 'Onboarding Desk' }).lean();
-      assert.deepEqual(role.permissions, ['manage_customer_users']);
-      assert.equal(role.grants.length, 0, 'the widening cell is not stored');
+      // Stored as what was ticked, which is what makes unticking work.
+      assert.deepEqual(role.grants.map((g) => `${g.module}.${g.submodule}`), ['administration.customers']);
+      assert.deepEqual(role.grants[0].actions.sort(), ['create', 'edit', 'view']);
+
       const resolved = resolveRolePermissions('Onboarding Desk');
-      assert.ok(resolved.includes('manage_customer_users'));
+      assert.ok(resolved.includes('view_customer_users'));
+      assert.ok(resolved.includes('create_customer_users'));
+      assert.ok(resolved.includes('edit_customer_users'));
       assert.ok(!resolved.includes('manage_users'), 'no full user administration');
+      assert.ok(!resolved.includes('delete_customer_users'), 'Delete was not ticked');
     });
   });
 
-  test('saving Sales without the Customer Management tick removes it; with it, keeps it', async () => {
+  test('a View-only tick on Customer Management grants no write key at all', async () => {
+    await withServer(app(), async (url) => {
+      const admin = await account('Super Admin');
+      await post(url, '/api/v1/roles', {
+        name: 'Customer Reader',
+        grants: [{ module: 'administration', submodule: 'customers', actions: ['view'] }],
+      }, admin.auth);
+      assert.deepEqual([...resolveRolePermissions('Customer Reader')], ['view_customer_users']);
+    });
+  });
+
+  test('unticking a Customer Management action revokes it', async () => {
+    await withServer(app(), async (url) => {
+      const admin = await account('Super Admin');
+      await post(url, '/api/v1/roles', {
+        name: 'Shrinking Desk',
+        grants: [{ module: 'administration', submodule: 'customers', actions: ['view', 'create', 'edit'] }],
+      }, admin.auth);
+      const role = await Role.findOne({ name: 'Shrinking Desk' }).lean();
+
+      await patch(url, `/api/v1/roles/${role._id}`, {
+        grants: [{ module: 'administration', submodule: 'customers', actions: ['view'] }],
+      }, admin.auth);
+      const after = [...resolveRolePermissions('Shrinking Desk')];
+      assert.deepEqual(after, ['view_customer_users'], 'Create and Edit are gone');
+    });
+  });
+
+  test('saving Sales without the Customer Management tick removes its legacy key', async () => {
     await withServer(app(), async (url) => {
       const admin = await account('Super Admin');
       const without = await patch(url, `/api/v1/roles/${salesRole._id}`, { grants: SALES_CUSTOMER_CELLS }, admin.auth);
       assert.equal(without.status, 200);
-      assert.ok(!(await Role.findById(salesRole._id).lean()).permissions.includes('manage_customer_users'));
-
-      await patch(url, `/api/v1/roles/${salesRole._id}`, {
-        grants: [...SALES_CUSTOMER_CELLS, { module: 'administration', submodule: 'customers', actions: ['view'] }],
-      }, admin.auth);
-      const { permissions } = await Role.findById(salesRole._id).lean();
-      assert.ok(permissions.includes('manage_customer_users'));
-      assert.ok(permissions.includes('legacy_employee_only_key'), 'other flat keys untouched');
+      const stored = await Role.findById(salesRole._id).lean();
+      // `manage_customer_users` is a key this portal's matrix serves - as a
+      // legacy admitter - so unticking the cell must take it off the flat list
+      // too, or the access would survive its own revocation.
+      assert.ok(!stored.permissions.includes('manage_customer_users'));
+      assert.ok(stored.permissions.includes('legacy_employee_only_key'), 'other flat keys untouched');
+      assert.ok(!resolveRolePermissions('Sales').includes('view_customer_users'));
     });
   });
 
-  test("New Booking's View is derived: a request can neither add nor remove it", async () => {
+  test("New Booking's View is a read key: ticking it grants no booking power", async () => {
     await withServer(app(), async (url) => {
       const admin = await account('Super Admin');
       await post(url, '/api/v1/roles', {
-        name: 'Counter', grants: [{ module: 'customer_portal', submodule: 'create_booking', actions: ['view', 'create'] }],
+        name: 'Counter', grants: [{ module: 'customer_portal', submodule: 'create_booking', actions: ['view'] }],
       }, admin.auth);
       const role = await Role.findOne({ name: 'Counter' }).lean();
-      assert.deepEqual(role.grants[0].actions, ['create'], 'view not stored');
-      assert.ok(!resolveRolePermissions('Counter').includes('view_all_bookings'), 'no access to every booking');
+      assert.deepEqual(role.grants[0].actions, ['view'], 'stored as ticked');
+      const resolved = resolveRolePermissions('Counter');
+      assert.ok(resolved.includes('view_create_booking'));
+      assert.ok(!resolved.includes('view_all_bookings'), 'no access to every booking');
+      assert.ok(!resolved.includes('create_order'), 'View must not grant the right to book');
     });
   });
 
-  test('extra access refuses Customer Management outright', async () => {
+  test('extra access may now give Customer Management, without widening it', async () => {
     await withServer(app(), async (url) => {
       const admin = await account('Super Admin');
       const target = await account('Sales');
       const res = await put(url, `/api/v1/users/${target.user._id}/access`, {
         extraGrants: [{ module: 'administration', submodule: 'customers', actions: ['view'] }],
       }, admin.auth);
-      assert.equal(res.status, 400);
-      assert.match(res.body.message, /full user administration/);
+      // It used to be refused outright, because the cell could not be given
+      // without `manage_users` riding along. It can now.
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const { extraGrants } = await User.findById(target.user._id).lean();
+      assert.ok(extraGrants.some((g) => g.module === 'administration' && g.submodule === 'customers'));
     });
   });
 
-  test('the registry tells the screen which cells are narrowed and derived', async () => {
+  test('the registry tells the screen that nothing is narrowed or derived', async () => {
     await withServer(app(), async (url) => {
       const admin = await account('Super Admin');
       const { rules } = (await get(url, '/api/v1/roles/registry', admin.auth)).body.data;
-      assert.equal(rules.narrowed['administration.customers'].key, 'manage_customer_users');
-      assert.deepEqual(rules.derived['customer_portal.create_booking'], ['view']);
+      assert.deepEqual(rules.narrowed, {});
+      assert.deepEqual(rules.derived, {});
     });
   });
 });
@@ -271,6 +321,17 @@ describe('user administration writes check their own cell', () => {
       assert.equal(res.status, 403);
       assert.match(res.body.message, /permission to create internal accounts/);
     });
+  });
+
+  test('a role that may only VIEW internal users is not given the customer desk', async () => {
+    // The View key used to BE `manage_users`, which `canManageAllUsers` asks -
+    // so a read-only user administrator was also a full one everywhere that
+    // predicate is consulted.
+    await Role.create({
+      name: 'User Auditor 2', grants: [{ module: 'administration', submodule: 'users', actions: ['view'] }],
+    });
+    await loadRoles();
+    assert.deepEqual([...resolveRolePermissions('User Auditor 2')], ['view_users']);
   });
 });
 

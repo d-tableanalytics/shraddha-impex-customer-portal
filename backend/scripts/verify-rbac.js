@@ -26,12 +26,45 @@ import {
   compileGrants,
   grantsFromPermissions,
   availableActions,
+  keysAdmittingOn,
   allRegistryKeys,
+  allAdmittingKeys,
   portalsOf,
   PORTALS,
   PORTAL_LIST,
 } from '../config/moduleRegistry.js';
 import { resolveRolePermissions, resolveUserPermissions, can, menuFor } from '../utils/roleResolver.js';
+
+/**
+ * The read-only keys the View split introduced (see `legacyView` in
+ * config/moduleRegistry.js). Migrating a role that already reaches one of those
+ * screens ticks its View cell, which compiles to the NEW key - so these turn up
+ * in a round trip without widening anything, because each admits to exactly the
+ * cell its legacy counterpart already admitted to.
+ */
+const SPLIT_VIEW_KEYS = new Set([
+  PERMISSIONS.VIEW_CREATE_BOOKING,
+  PERMISSIONS.VIEW_PRODUCT_CONTENT,
+  PERMISSIONS.VIEW_BRANDS,
+  PERMISSIONS.VIEW_INDENT_ASSIGNMENT,
+  PERMISSIONS.VIEW_O2D_MASTERS,
+  PERMISSIONS.VIEW_WORK_QUEUE_TRASH,
+  PERMISSIONS.VIEW_ADMIN_OVERVIEW,
+  PERMISSIONS.VIEW_CUSTOMER_USERS,
+  PERMISSIONS.VIEW_USERS,
+  PERMISSIONS.VIEW_ROLES,
+  PERMISSIONS.CREATE_CUSTOMER_USERS,
+  PERMISSIONS.EDIT_CUSTOMER_USERS,
+  PERMISSIONS.DELETE_CUSTOMER_USERS,
+  PERMISSIONS.SET_BOOKING_PRICING,
+  // The second round: write actions that used to share one key within a cell.
+  PERMISSIONS.ASSIGN_INDENT_ALLOCATION,
+  PERMISSIONS.AMEND_INDENT_ALLOCATION,
+  PERMISSIONS.PURGE_WORK_QUEUE_TRASH,
+  PERMISSIONS.RESTORE_WORK_QUEUE_TRASH,
+  PERMISSIONS.BULK_DELETE_WORK_QUEUE,
+  PERMISSIONS.BULK_UPDATE_WORK_QUEUE,
+]);
 
 /**
  * ── DOMAIN-AWARE CAPABILITY CHECKS ────────────────────────────────────────
@@ -209,6 +242,14 @@ const DELIBERATE_ADDITIONS = {
     ...WORK_QUEUE_DOER,
     PERMISSIONS.EXIT_O2D,
     ...PRICING_EDITORS,
+    /*
+     * Works the WHOLE Work Queue. Not new access: Management was one of four
+     * role NAMES hardcoded into the Work Queue controllers as "manager". The
+     * authority has a key now, so the matrix can grant it and take it away;
+     * giving Management the key is what keeps its behaviour identical. See
+     * ADMINISTER_WORK_QUEUE in config/permissions.js.
+     */
+    PERMISSIONS.ADMINISTER_WORK_QUEUE,
   ]),
   // §20: read-only visibility from stage 6.
   // ...and Indent Stock Assignment: they receive the stock.
@@ -245,18 +286,78 @@ for (const role of ['Inventory Manager', 'Warehouse User', 'Management', 'Import
 // ───────────────────────────────────────────────────────────────────────────
 section('3. Migrating a role through the matrix never over-grants');
 
-// grantsFromPermissions() writes the seeded matrix; compileGrants() reads it
-// back. The round trip must be a subset - a matrix that resolves to MORE than
-// the role started with would hand somebody access during a migration.
+/**
+ * grantsFromPermissions() writes the seeded matrix; compileGrants() reads it
+ * back. The round trip must not WIDEN what the role may do - a matrix that
+ * resolves to more than the role started with would hand somebody access
+ * during a migration.
+ *
+ * "More keys" and "more access" stopped being the same thing when the View
+ * cells were split (see `legacyView` in config/moduleRegistry.js). A role
+ * holding `manage_customer_users` reaches `administration.customers` view,
+ * create and edit; migrating it ticks those three cells, and compiling them
+ * back yields `view_customer_users`, `create_customer_users` and
+ * `edit_customer_users` - three keys the role did not literally hold, each of
+ * which admits to exactly the cell the old key already admitted to. Nothing was
+ * widened; the same doors are open.
+ *
+ * So the question asked is the one that matters: after the round trip, is there
+ * any CELL the role can satisfy that it could not satisfy before? That is
+ * answerable without knowing which key is new, and it catches the real failure
+ * the subset rule was written for - the booking screens used to list
+ * `view_all_bookings` as a grantable View key, so migrating a Customer (who
+ * reaches those screens through `create_order`) would have handed them the
+ * sales desk.
+ */
+const cellsSatisfiedBy = (permissions) => {
+  const held = new Set(permissions);
+  const out = new Set();
+  if (held.has('*')) return out; // unrestricted: not a meaningful comparison
+  for (const mod of MODULES) {
+    for (const sub of mod.submodules) {
+      for (const action of availableActions(sub)) {
+        const keys = keysAdmittingOn(sub, action);
+        if (keys.length && keys.some((k) => held.has(k))) {
+          out.add(`${mod.key}.${sub.key}:${action}`);
+        }
+      }
+    }
+  }
+  return out;
+};
+
 for (const [role, before] of Object.entries(BEFORE)) {
   if (before.includes('*')) continue;
   const baseline = baselineFor(role);
   const roundTripped = [...compileGrants(grantsFromPermissions(baseline))];
-  const extra = roundTripped.filter((p) => !baseline.includes(p));
+
+  // 1. No cell becomes reachable that was not reachable before.
+  const was = cellsSatisfiedBy(baseline);
+  const now = cellsSatisfiedBy(roundTripped);
+  const widened = [...now].filter((c) => !was.has(c));
   check(
-    `${role}: matrix round-trip grants nothing extra`,
+    `${role}: matrix round-trip opens no new cell`,
+    widened.length === 0,
+    widened.length ? `would have opened: ${widened.join(', ')}` : '',
+  );
+
+  // 2. And no key the role did not hold, unless it is one of the read-only
+  //    keys the View split introduced - which by construction admit nowhere
+  //    the old key did not. Listing them keeps the check honest: a key that is
+  //    NOT in this set and is NOT in the baseline still fails.
+  const extra = roundTripped.filter((p) => !baseline.includes(p) && !SPLIT_VIEW_KEYS.has(p));
+  check(
+    `${role}: matrix round-trip grants nothing outside the View split`,
     extra.length === 0,
     extra.length ? `would have added: ${extra.join(', ')}` : '',
+  );
+
+  // 3. Nothing is LOST either - the point of the legacy lists.
+  const narrowed = [...was].filter((c) => !now.has(c));
+  check(
+    `${role}: matrix round-trip closes no cell`,
+    narrowed.length === 0,
+    narrowed.length ? `would have closed: ${narrowed.join(', ')}` : '',
   );
 }
 
@@ -370,7 +471,36 @@ check('every key the matrix can grant is a real permission', unknown.length === 
 // screen. MANAGE_INVENTORY is the known, deliberate exception: it is the dead
 // legacy umbrella, superseded by the granular inventory set and enforced
 // nowhere.
-const EXPECTED_UNMAPPED = new Set([PERMISSIONS.MANAGE_INVENTORY]);
+/*
+ * MANAGE_INVENTORY is the dead legacy umbrella, superseded by the granular
+ * inventory set and enforced nowhere.
+ *
+ * The three MANAGE keys below are LEGACY ADMITTERS (config/moduleRegistry.js).
+ * They still open every screen they always opened, and every route that asked
+ * for them still accepts them - but they are deliberately no longer GRANTABLE,
+ * because handing one out was the bug: `manage_users` was Internal User
+ * Management's View key AND the key the customer desk's cells compiled to, so
+ * ticking View anywhere in Administration granted unrestricted account
+ * administration. Their replacements (`view_users`, `view_customer_users`,
+ * `view_roles` and the per-action customer keys) are what the matrix offers.
+ *
+ * Asserted below rather than merely excused: each must still be reachable as an
+ * admitter, so removing one from its cell's legacy list fails here.
+ */
+const LEGACY_ADMIT_ONLY = new Set([
+  PERMISSIONS.MANAGE_USERS,
+  PERMISSIONS.MANAGE_CUSTOMER_USERS,
+  PERMISSIONS.MANAGE_ROLES,
+  // Second round: the key two write actions of one cell used to share.
+  PERMISSIONS.ASSIGN_INDENT_STOCK,
+  PERMISSIONS.MANAGE_WORK_QUEUE_TRASH,
+]);
+const admittingKeys = new Set(allAdmittingKeys());
+const lostLegacy = [...LEGACY_ADMIT_ONLY].filter((k) => !admittingKeys.has(k));
+check('every legacy admit-only key still admits somewhere', lostLegacy.length === 0,
+  lostLegacy.join(', '));
+
+const EXPECTED_UNMAPPED = new Set([PERMISSIONS.MANAGE_INVENTORY, ...LEGACY_ADMIT_ONLY]);
 const unmapped = [...vocabulary].filter((k) => !registryKeys.has(k) && !EXPECTED_UNMAPPED.has(k));
 check('every live permission has a cell in the matrix', unmapped.length === 0,
   unmapped.length ? `unreachable from the admin screen: ${unmapped.join(', ')}` : '');

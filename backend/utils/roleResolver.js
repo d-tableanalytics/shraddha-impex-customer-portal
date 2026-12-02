@@ -5,7 +5,8 @@ import {
   servesPortal,
   compileGrants,
   availableActions,
-  keysForGrant,
+  keysAdmitting,
+  keysAdmittingOn,
 } from '../config/moduleRegistry.js';
 import {
   BASELINE_ROLE_PERMISSIONS,
@@ -56,13 +57,22 @@ let resolvedByName = new Map();
 
 let loadedAt = null;
 
-/** Every flat key a module or sub-module list can reach. */
+/**
+ * Every flat key a module or sub-module list can reach.
+ *
+ * `keysAdmittingOn`, so a `legacy` key counts as reachable. These two sets are
+ * FENCES - what a portal-only role may keep, and what this deployment serves -
+ * and a fence computed from the grant list alone would strip exactly the keys
+ * the legacy lists exist to honour: `manage_customer_users` stopped being a
+ * customer_portal key the moment Customer Management's View cell got a read key
+ * of its own, so Sales lost the screen on the next resolve.
+ */
 const keysOf = (modules) => {
   const keys = new Set();
   for (const mod of modules) {
     for (const sub of mod.submodules || []) {
       for (const action of availableActions(sub)) {
-        for (const key of sub.actions[action]) keys.add(key);
+        for (const key of keysAdmittingOn(sub, action)) keys.add(key);
       }
     }
   }
@@ -120,7 +130,8 @@ const portalKeys = (portal) => {
       // A sub-module inherits its module's portals unless it names its own.
       if (!servesPortal({ portals: sub.portals ?? mod.portals }, portal)) continue;
       for (const action of availableActions(sub)) {
-        for (const key of sub.actions[action]) keys.add(key);
+        // Admitting, not granting — see keysOf above.
+        for (const key of keysAdmittingOn(sub, action)) keys.add(key);
       }
     }
   }
@@ -436,10 +447,22 @@ export const resolveUserPermissions = (user) => {
    */
   if (rolePerms.includes('*')) return rolePerms;
 
-  const extras = user.extraGrants || [];
-
-  const permissions = new Set(extras.length ? rolePerms : rolePerms);
-  for (const key of compileGrants(extras)) permissions.add(key);
+  const permissions = new Set();
+  if (user.accessMode === 'user') {
+    /*
+     * PER-USER MODE (the User Permissions screen). The account's own ticks are
+     * the whole answer: the role is only a job title here, so nothing from it
+     * (or from the older additive extraGrants) is mixed in. '*' is never
+     * honoured from this list - unrestricted access is a role decision.
+     */
+    for (const key of compileGrants(user.userGrants || [])) permissions.add(key);
+    for (const key of user.userPermissions || []) {
+      if (key && key !== '*') permissions.add(key);
+    }
+  } else {
+    for (const key of rolePerms) permissions.add(key);
+    for (const key of compileGrants(user.extraGrants || [])) permissions.add(key);
+  }
 
   /*
    * TWO FENCES, applied in order. They answer different questions and a user
@@ -507,7 +530,21 @@ export const satisfiesCell = (permissions, keys) =>
  * not read as permission to do the thing.
  */
 export const can = (user, moduleKey, submoduleKey, action) => {
-  const keys = keysForGrant(moduleKey, submoduleKey, action);
+  /*
+   * `keysAdmitting`, not `keysForGrant`.
+   *
+   * The two differ for a cell carrying a `legacy` list (see the header of
+   * config/moduleRegistry.js): ticking View on Product Details now grants
+   * `view_product_content`, but a role that already holds
+   * `manage_inventory_master` has reached that screen for as long as it has
+   * existed and must keep reaching it. Asking the GRANT list here would have
+   * taken the screen away from every such role until somebody re-seeded the
+   * roles collection.
+   *
+   * It cannot widen a write: a `legacy` key admits only the action it is listed
+   * under, and the write actions list none but the keys they always asked for.
+   */
+  const keys = keysAdmitting(moduleKey, submoduleKey, action);
   if (!keys.length) return false;
   return satisfiesCell(resolveUserPermissions(user), keys);
 };
@@ -545,14 +582,14 @@ export const menuFor = (user) => {
         .filter((sub) => sub.path && !sub.hidden)
         // ANY, not every — see satisfiesCell. Two audiences reach the booking
         // screens by two different keys, and requiring both hides them from each.
-        .filter((sub) => satisfiesCell(permissions, sub.actions?.view))
+        .filter((sub) => satisfiesCell(permissions, keysAdmittingOn(sub, 'view')))
         .map((sub) => ({
           key: sub.key,
           label: sub.label,
           path: sub.path,
           icon: sub.icon,
           actions: availableActions(sub).filter((action) =>
-            satisfiesCell(permissions, sub.actions[action]),
+            satisfiesCell(permissions, keysAdmittingOn(sub, action)),
           ),
         })),
     }))
@@ -570,8 +607,11 @@ export const grantsForUser = (user) => {
 
   for (const mod of MODULES) {
     for (const sub of mod.submodules) {
+      // `keysAdmittingOn`, so the browser is told the same thing `can()` would
+      // answer - including the legacy keys that still open a screen. The two
+      // disagreeing is how a button appears that the API then refuses.
       const actions = availableActions(sub).filter((action) =>
-        satisfiesCell(permissions, sub.actions[action]),
+        satisfiesCell(permissions, keysAdmittingOn(sub, action)),
       );
       if (actions.length) grants.push({ module: mod.key, submodule: sub.key, actions });
     }

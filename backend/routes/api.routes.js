@@ -12,7 +12,9 @@ import { login } from '../modules/auth/auth.controller.js';
 import { loginLimiter } from '../middlewares/rateLimiters.js';
 import { allowedBrandModels, brandFilter, canAccessBrand } from '../utils/brandAccess.js';
 
-import { isSuperAdmin, authorize, hasPermission, PERMISSIONS } from '../middlewares/rbac.js';
+import { authorize, hasPermission, PERMISSIONS } from '../middlewares/rbac.js';
+// Whose records a reader gets. The wildcard is NOT the question — see utils/dataScope.js.
+import { seesAllRecords } from '../utils/dataScope.js';
 const router = express.Router();
 
 /*
@@ -287,7 +289,16 @@ router.post('/auth/login', loginLimiter, login);
 router.get('/dashboard/stats', protect, authorize('view_dashboard'), async (req, res, next) => {
   try {
     let orderQuery = {};
-    if (req.user && !isSuperAdmin(req.user)) {
+    /*
+     * THE OWNERSHIP FENCE, not the wildcard.
+     *
+     * This used to read `!isSuperAdmin(req.user)`, which confined every account
+     * that is not unrestricted — Sales, Inventory Manager, Management, every
+     * custom role — to bookings it OWNS. Staff own none, so the whole dashboard
+     * reported zero to anyone the Super Admin had ticked `view_dashboard` for.
+     * A customer is still held to their own bookings. See utils/dataScope.js.
+     */
+    if (req.user && !seesAllRecords(req.user)) {
       orderQuery.user = req.user._id;
     }
 
@@ -326,7 +337,7 @@ router.get('/dashboard/stats', protect, authorize('view_dashboard'), async (req,
     // Pending backorders (unfulfilled reservation quantities). Admin sees all;
     // customers see only their own.
     const pendingReservationFilter = { status: { $in: ['Pending', 'Partially Confirmed'] } };
-    if (req.user && !isSuperAdmin(req.user)) {
+    if (req.user && !seesAllRecords(req.user)) {
       pendingReservationFilter.customerId = req.user._id;
     }
     const [pendingBackorders, pendingBackorderAgg, indentAgg] = await Promise.all([
@@ -376,7 +387,7 @@ router.get('/dashboard/stats', protect, authorize('view_dashboard'), async (req,
     //  so we add only fully-Pending reservations to it, never the partial remainder.)
     const reservedFilter = { status: 'Reserved' };
     const fullyPendingFilter = { status: 'Pending' };
-    if (req.user && !isSuperAdmin(req.user)) {
+    if (req.user && !seesAllRecords(req.user)) {
       reservedFilter.customerId = req.user._id;
       fullyPendingFilter.customerId = req.user._id;
     }

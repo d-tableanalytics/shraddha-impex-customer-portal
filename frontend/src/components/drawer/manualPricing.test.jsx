@@ -1,9 +1,9 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 /**
- * "No pricing" on the Sales Desk: the Price column of Booking Items becomes an
+ * "No pricing" on the Sales Desk: the Price column of All Bookings becomes an
  * input per line, and the typed rates are saved to the booking.
  */
 
@@ -87,6 +87,11 @@ describe("manual pricing on the Sales Desk", () => {
       ],
     }));
     expect(screen.queryByLabelText("Price for SKU-1")).toBeNull();
-    expect(screen.getByText("Not rated")).toBeTruthy();
+    // Scoped to All Bookings: SKU-2 holds confirmed stock, so Successfully
+    // Booked carries the same unrated line and says "Not rated" about it too.
+    // This test is about the Price COLUMN of All Bookings, so it asks that
+    // table rather than the screen.
+    const allBookings = screen.getByText("All Bookings").closest("div.bg-white");
+    expect(within(allBookings).getByText("Not rated")).toBeTruthy();
   });
 });

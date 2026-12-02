@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useNavigate } from 'react-router-dom';
 import { useUserStore } from '../../store/userStore';
+import { ACCOUNT_NOTICE_KEY } from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import { Building2, Eye, EyeOff } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -19,6 +20,29 @@ export const Login = () => {
   // Reveal the typed password. Off on every mount - a revealed password must
   // never be what the next person at this machine finds on screen.
   const [showPassword, setShowPassword] = useState(false);
+
+  /*
+   * WHY THE SESSION ENDED.
+   *
+   * A suspended or deactivated account is signed out mid-task by the API
+   * client (services/api.js), which leaves the reason here on its way to this
+   * screen. Without it the person simply finds themselves back at the login
+   * form with no explanation, tries again, and is refused by credentials that
+   * are perfectly correct — the account, not the password, is the problem.
+   *
+   * Read once and cleared, so it explains THIS sign-out and does not reappear
+   * on the next visit to the login page.
+   */
+  const [accountNotice, setAccountNotice] = useState('');
+  useEffect(() => {
+    try {
+      const notice = sessionStorage.getItem(ACCOUNT_NOTICE_KEY);
+      if (notice) {
+        setAccountNotice(notice);
+        sessionStorage.removeItem(ACCOUNT_NOTICE_KEY);
+      }
+    } catch { /* storage unavailable — the form still works */ }
+  }, []);
 
   const { register, handleSubmit, formState: { errors } } = useForm({
     resolver: zodResolver(loginSchema),
@@ -76,6 +100,16 @@ export const Login = () => {
           </div>
           {errors.password && <p className="mt-1 text-xs text-error-600">{errors.password.message}</p>}
         </div>
+
+        {accountNotice && (
+          <div
+            role="status"
+            data-testid="account-notice"
+            className="p-3 bg-warning-50 text-warning-800 text-sm rounded-md border border-warning-200 font-medium"
+          >
+            {accountNotice}
+          </div>
+        )}
 
         {error && (
           <div className="p-3 bg-error-50 text-error-700 text-sm rounded-md border border-error-200 font-medium">

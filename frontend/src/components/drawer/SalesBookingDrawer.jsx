@@ -24,7 +24,8 @@ import { PicklistPreview } from "../pricing/PicklistPreview";
 import { PriceTypeSelector } from "../pricing/PriceTypeSelector";
 import { picklistFromSalesBooking, allocationPicklistFromSalesBooking } from "../../utils/picklistDocument";
 import { AllocationsSection } from "./AllocationsSection";
-import { StandaloneIndentsSection } from "./StandaloneIndentsSection";
+import { SuccessfullyBookedSection } from "./SuccessfullyBookedSection";
+import { IndentsSection } from "./IndentsSection";
 import { BookingStatusControl, reportStatusChange } from "./BookingStatusControl";
 import { Modal } from "../ui/Modal";
 import { MsilSupplyDateBar, HeldIndentStatus, isMsilBooking } from "./MsilSupply";
@@ -252,29 +253,37 @@ export const SalesBookingDrawer = () => {
   const mayEditDetails = hasPermission(user, PERMISSIONS.OVERRIDE_PO_LOCK);
 
   /**
-   * THE OPEN INDENT, SPLIT IN TWO.
+   * THE OPEN INDENT, AND WHICH OF ITS LINES ARE STANDALONE.
    *
-   * A STANDALONE indent line is one no row of Booking Items accounts for:
-   * stock covered none of that SKU, so the confirmation never wrote an order
-   * row for it (`confirmedQty > 0` is the condition) and it exists purely as a
-   * reservation. A PARTIAL one is the shortfall on a line that IS in the table
-   * above, where it already shows as the row's pending quantity.
+   * A STANDALONE indent line is one no order row accounts for: stock covered
+   * none of that SKU, so the confirmation never wrote an order row for it
+   * (`confirmedQty > 0` is the condition) and it exists purely as a
+   * reservation. A PARTIAL one is the shortfall on a line that IS an order row,
+   * where it also shows as that row's pending quantity.
    *
    * The distinction comes from the SERVER (`line.standalone`, set by
    * `openIndentLinesFor` in backend/utils/bookingJourney.js — the same module
    * that builds the confirmation email, so the two screens cannot drift
-   * apart), not from comparing this screen's two lists. Deriving it here was
+   * apart), not from comparing this screen's lists. Deriving it here was
    * subtly wrong: the comparison ran against `draft`, the desk's unsaved
    * working copy, so typing the missing SKU into the draft made the warning
    * about it vanish before anything had been saved — exactly when it still
    * mattered. The old derivation stays only as a fallback for a payload
    * predating the flag.
    *
-   * THE TWO LISTS PARTITION THE INDENT. Standalone lines go to the Standalone
-   * Indents table under Booking Items; partial ones stay in the Indent card
-   * below. No line is in both, and the two together are the whole open indent
-   * — which is what makes either safe to read on its own, and what stops the
-   * desk reading one SKU listed twice as two separate reservations.
+   * WHERE THESE ROWS GO, AND WHY NOTHING IS COUNTED TWICE
+   * -----------------------------------------------------
+   * `indentRows` — the WHOLE open indent, both kinds — is the Indents table,
+   * the third of the drawer's three. The flag is a column there rather than a
+   * split across two tables, so the desk reads one total instead of adding two.
+   *
+   * `standaloneRows` ALSO appear in All Bookings, the first table, read-only:
+   * that table is the complete record of the booking and these materials have
+   * no order row to represent them in it. They are not double-counted, because
+   * All Bookings and Indents answer different questions — what was ordered, and
+   * what is still owed — and no quantity is ever summed across the two.
+   * Successfully Booked, the second table, is `confirmedQty` only and shares no
+   * units with the indent at all.
    */
   const indentRows = (() => {
     const lines = selected.indent?.lines ?? [];
@@ -286,12 +295,8 @@ export const SalesBookingDrawer = () => {
     }));
   })();
   const standaloneRows = indentRows.filter((l) => l.isStandalone);
-  const partialRows = indentRows.filter((l) => !l.isStandalone);
   const standaloneCount = standaloneRows.length;
   const standaloneQty = standaloneRows.reduce((n, l) => n + (l.quantity || 0), 0);
-  const partialQty = partialRows.reduce((n, l) => n + (l.quantity || 0), 0);
-  const partialUnpriced = partialRows.filter((l) => l.amount == null).length;
-  const partialAmount = partialRows.reduce((n, l) => (l.amount == null ? n : n + l.amount), 0);
 
   const dirty =
     JSON.stringify(draft.map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity }))) !==
@@ -986,10 +991,10 @@ export const SalesBookingDrawer = () => {
                       <h3 className="text-sm font-bold text-slate-800">Customer Pricing</h3>
                       <p className="text-[11px] text-slate-500">
                         {pricing?.priceType === MANUAL_PRICE_TYPE
-                          ? `Manual rates · ${pricing.pricedLines} of ${pricing.pricedLines + pricing.unpricedLines} line(s) rated — edit them in Booking Items below`
+                          ? `Manual rates · ${pricing.pricedLines} of ${pricing.pricedLines + pricing.unpricedLines} line(s) rated — edit them in All Bookings below`
                           : pricing?.priceType
                             ? `${pricing.priceTypeLabel} rate · ${pricing.pricedLines} of ${pricing.pricedLines + pricing.unpricedLines} line(s) rated`
-                            : "No pricing — enter a price on each line in Booking Items below, or choose a rate here."}
+                            : "No pricing — enter a price on each line in All Bookings below, or choose a rate here."}
                       </p>
                     </div>
                   </div>
@@ -1170,7 +1175,7 @@ export const SalesBookingDrawer = () => {
               <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Package size={18} className="text-primary-600" />
-                  <h3 className="text-sm font-bold text-slate-800">Booking Items</h3>
+                  <h3 className="text-sm font-bold text-slate-800">All Bookings</h3>
                 </div>
                 <div className="flex items-center gap-2">
                   {manualDirty && (
@@ -1276,7 +1281,7 @@ export const SalesBookingDrawer = () => {
                       {/* The reorder handle column. Narrow and first, so the
                           arrows sit where the eye starts a row. */}
                       {mayReorder && (
-                        <th className="px-2 py-3 w-[52px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
+                        <th className="px-2 py-3 w-[44px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
                           <span className="sr-only">Reorder</span>
                         </th>
                       )}
@@ -1288,12 +1293,51 @@ export const SalesBookingDrawer = () => {
                           squeezing the codes. `min-w` on the SKU header stops
                           a table-layout:auto column collapsing when every
                           visible code happens to be short - which is how the
-                          long ones ended up truncated in the first place. */}
-                      <th className="px-5 py-3 w-[38%] min-w-[180px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">SKU / Product</th>
-                      <th className="px-5 py-3 w-[26%] min-w-[140px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">MSIL Code</th>
-                      {showBoxNo && <th className="px-5 py-3 sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Box No</th>}
-                      <th className="px-5 py-3 text-center w-[110px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Quantity</th>
-                      <th className="px-5 py-3 whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Dispatch Date</th>
+                          long ones ended up truncated in the first place.
+
+                          EVERY HEADING IS `whitespace-nowrap`, AND THE WHOLE
+                          ROW HAS TO FIT IN 846px.
+
+                          A heading is a LABEL, not content: it has a natural
+                          one-line width and nothing is gained by breaking it.
+                          But nowrap alone is not the fix, because the fault was
+                          never the labels - it was the budget.
+
+                          The drawer panel is `max-w-4xl` (896px) and CLIPS
+                          rather than scrolls (`overflow-hidden` on the panel,
+                          and this table deliberately has no `overflow-x-auto`
+                          of its own - see the note above the table, that is
+                          what keeps the header sticky). Inside its px-6 body
+                          the table gets about 846px, and that is the whole
+                          budget. Anything past it is cut off at the panel edge,
+                          which is how "Remove" came to be sliced in half.
+
+                          THERE ARE EIGHT COLUMNS, NOT SEVEN. The reorder handle
+                          is a column too, and leaving it out of the sum is what
+                          put this row 32px over budget in the first place.
+
+                          Measured one-line minimums for the headings (Chrome,
+                          this type scale) come to 664px for the seven labelled
+                          ones. The rest of the budget goes on DATA - an MSIL
+                          code, a dispatch date, the Price column's two lines -
+                          and on padding, which is the part that is easy to miss:
+                          at `px-5` the eight columns spent 320px, more than a
+                          third of the row, on empty margin. Tightening the
+                          dense columns to `px-3` (and SKU to `px-4`) bought
+                          back ~100px without costing a single character, which
+                          is why the figures below can stay data-safe.
+
+                          Header and body padding are changed TOGETHER. The
+                          column width is shared, so a header at px-3 over a
+                          body at px-5 does not resize anything - it just sets
+                          the two rows' text at different insets, and the column
+                          reads as crooked.
+                          */}
+                      <th className="px-4 py-3 w-[30%] min-w-[140px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">SKU / Product</th>
+                      <th className="px-3 py-3 w-[20%] min-w-[124px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">MSIL Code</th>
+                      {showBoxNo && <th className="px-3 py-3 w-[88px] min-w-[88px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Box No</th>}
+                      <th className="px-3 py-3 text-center w-[84px] min-w-[84px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Quantity</th>
+                      <th className="px-3 py-3 min-w-[112px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Dispatch Date</th>
                       {/* Money sits after quantity, which is the order the eye
                           multiplies in and the order a paper PO prints. Gated on
                           view_pricing exactly like the section below: the server
@@ -1301,11 +1345,11 @@ export const SalesBookingDrawer = () => {
                           rendering the column would show a row of dashes that
                           look like unrated lines. */}
                       {mayPrice && (
-                        <th className="px-4 py-3 text-right w-[150px] min-w-[150px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
+                        <th className="px-3 py-3 text-right w-[124px] min-w-[124px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
                           Price
                         </th>
                       )}
-                      {editable && <th className="px-5 py-3 text-center sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Remove</th>}
+                      {editable && <th className="px-3 py-3 text-center w-[68px] min-w-[68px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Remove</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
@@ -1379,7 +1423,7 @@ export const SalesBookingDrawer = () => {
                             </div>
                           </td>
                         )}
-                        <td className="px-5 py-3">
+                        <td className="px-4 py-3">
                           {editable ? (
                             <ProductSearchDropdown
                               value={line.skuCode}
@@ -1402,11 +1446,11 @@ export const SalesBookingDrawer = () => {
                             <CodeValue value={line.skuCode} />
                           )}
                         </td>
-                        <td className="px-5 py-3">
+                        <td className="px-3 py-3">
                           <CodeValue value={line.msilCode} tone="muted" />
                         </td>
                         {showBoxNo && (
-                          <td className="px-5 py-3">
+                          <td className="px-3 py-3">
                             {line.boxNo ? (
                               <span className="font-mono font-bold text-slate-700">{line.boxNo}</span>
                             ) : (
@@ -1416,7 +1460,7 @@ export const SalesBookingDrawer = () => {
                             )}
                           </td>
                         )}
-                        <td className="px-5 py-3">
+                        <td className="px-3 py-3">
                           <input
                             type="number"
                             min={1}
@@ -1442,7 +1486,7 @@ export const SalesBookingDrawer = () => {
                             </p>
                           )}
                         </td>
-                        <td className="px-5 py-3 whitespace-nowrap text-sm font-semibold text-slate-700">
+                        <td className="px-3 py-3 whitespace-nowrap text-sm font-semibold text-slate-700">
                           {line.scheduledDate
                             ? formatDisplayDate(new Date(line.scheduledDate))
                             : <span className="font-normal text-slate-300">&mdash;</span>}
@@ -1462,7 +1506,7 @@ export const SalesBookingDrawer = () => {
                             free — the server is careful to omit the price
                             rather than zero it for exactly that reason.
                           */
-                          <td className="px-4 py-3 text-right whitespace-nowrap align-top">
+                          <td className="px-3 py-3 text-right whitespace-nowrap align-top">
                             {manualMode ? (
                               /* "No pricing" chosen: the desk types the rate.
                                  Only on SAVED lines — the rate is stored on the
@@ -1565,7 +1609,7 @@ export const SalesBookingDrawer = () => {
                           </td>
                         )}
                         {editable && (
-                          <td className="px-5 py-3 text-center">
+                          <td className="px-3 py-3 text-center">
                             <button
                               onClick={() => removeLine(idx)}
                               className="p-1.5 text-slate-400 hover:text-error-600 hover:bg-error-50 rounded-lg transition-colors focus:outline-none"
@@ -1577,9 +1621,113 @@ export const SalesBookingDrawer = () => {
                         )}
                       </tr>
                     ))}
+
+                    {/*
+                      ── THE STANDALONE HALF OF THE BOOKING ──────────────────
+
+                      A SKU stock could not cover AT ALL never became an order
+                      row — confirmation only writes one when `confirmedQty > 0`
+                      — so it is absent from `draft` entirely. It is still on the
+                      customer's PO and still owed to them, and this table is the
+                      COMPLETE record of the booking, so it is listed here.
+
+                      Read-only, and deliberately so. These rows have no order
+                      row behind them, which means nothing to edit, reorder,
+                      price or remove; the controls above are bound to `draft`
+                      by index, and a row that is not in `draft` must never be
+                      able to reach them. They are rendered AFTER the whole of
+                      `draft.map` for the same reason — every editable row keeps
+                      the index it had.
+
+                      The columns that belong to an order row (box number,
+                      dispatch date, price-editing, remove) show an em dash
+                      rather than a zero: a zero here would read as "booked
+                      none", when the fact is "never booked at all". The
+                      quantity shown is the INDENT quantity, which is the whole
+                      of what this material is, so the column still totals to
+                      the booking without counting anything twice.
+                    */}
+                    {standaloneRows.map((line) => (
+                      <tr
+                        key={`standalone-${line.reservationId || line.skuCode}`}
+                        className="align-top bg-amber-50/30"
+                        data-testid="all-bookings-standalone-row"
+                      >
+                        {mayReorder && <td className="px-2 py-3" />}
+                        <td className="px-4 py-3">
+                          <CodeValue value={line.skuCode} />
+                          <div className="mt-1 text-slate-600">
+                            {line.productName || (
+                              <span className="text-slate-300" title="No name on the product master.">
+                                &mdash;
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className="mt-1 inline-block rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800"
+                            title="Stock covered none of this SKU, so it is on indent only — see Indents below."
+                          >
+                            Indent only
+                          </span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <CodeValue value={line.msilCode} tone="muted" />
+                        </td>
+                        {showBoxNo && (
+                          <td className="px-3 py-3">
+                            <span className="text-slate-400" title="Not an order row — no box number.">
+                              &mdash;
+                            </span>
+                          </td>
+                        )}
+                        <td className="px-3 py-3 text-center font-bold text-amber-700 tabular-nums">
+                          {line.quantity}
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span
+                            className="text-sm font-normal text-slate-300"
+                            title="Scheduled once stock is inwarded against the indent."
+                          >
+                            &mdash;
+                          </span>
+                        </td>
+                        {mayPrice && (
+                          <td className="px-3 py-3 text-right whitespace-nowrap align-top">
+                            {line.unitPrice == null ? (
+                              <span
+                                className="text-[11px] font-semibold text-amber-600"
+                                title="No rate for this SKU on the booking or in the product master."
+                              >
+                                Not rated
+                              </span>
+                            ) : (
+                              <>
+                                <div className="font-bold text-slate-800 tabular-nums">
+                                  {formatRupees(line.unitPrice)}
+                                </div>
+                                {line.amount != null && (
+                                  <div className="text-[11px] text-slate-500 tabular-nums">
+                                    {formatRupees(line.amount)}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </td>
+                        )}
+                        {editable && <td className="px-3 py-3" />}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
+
+              {standaloneRows.length > 0 && (
+                <div className="px-5 py-3 border-t border-amber-100 bg-amber-50/40 text-xs text-amber-800">
+                  {standaloneCount} material(s) ({standaloneQty} pc) are on indent only — stock
+                  covered none of them, so they have no order row and cannot be edited here. They
+                  are listed in full under Indents below.
+                </div>
+              )}
 
               {editable && (
                 <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/60 rounded-b-xl text-xs text-slate-500">
@@ -1596,18 +1744,51 @@ export const SalesBookingDrawer = () => {
             </div>
 
             {/*
-              Directly under Booking Items, because it is the rest of the same
-              question: these are the materials on this booking that the table
-              above has no row for. Renders nothing when there are none.
+              ── TABLE 2 OF 3: SUCCESSFULLY BOOKED ────────────────────────────
+
+              The same lines as All Bookings above, reduced to the half of them
+              that is actually BOOKED — `confirmedQty`, with every indent
+              quantity taken out. Directly under All Bookings because it answers
+              the next question the desk asks of it: of everything the customer
+              ordered, what have we got?
+
+              Fed from `selected.lines` and NOT from `draft`: this table states
+              what the server holds, and must not move while the desk is part
+              way through typing an edit it has not saved.
             */}
-            <StandaloneIndentsSection
-              orderId={selected.orderId}
-              indentNumber={selected.indent?.indentNumber}
-              lines={standaloneRows}
+            <SuccessfullyBookedSection
+              lines={(selected.lines || []).map((l) => ({
+                ...l,
+                // The line as ordered, so a partly-covered row can say
+                // "40 of 100 ordered" without re-deriving the split here.
+                quantity: (l.confirmedQty || 0) + (l.pendingQty || 0),
+              }))}
+              showBoxNo={showBoxNo}
               mayPrice={mayPrice}
-              mayDecideIndent={mayDecideIndent}
-              onDecided={refreshAfterSupplyChange}
             />
+
+            {/*
+              ── TABLE 3 OF 3: INDENTS ───────────────────────────────────────
+
+              The whole open indent — partial shortfalls and standalone lines in
+              one table, each marked with which it is. `indentRows` is the
+              server's line list with the standalone flag resolved, so the two
+              kinds partition it and no SKU is listed twice.
+
+              Rendered whenever the booking HAS an indent, including one that is
+              now empty: "nothing outstanding" is an answer the desk needs, and
+              a card that vanishes reads as a screen that failed to load.
+            */}
+            {selected.indent && (
+              <IndentsSection
+                orderId={selected.orderId}
+                indentNumber={selected.indent.indentNumber}
+                lines={indentRows}
+                mayPrice={mayPrice}
+                mayDecideIndent={mayDecideIndent}
+                onDecided={refreshAfterSupplyChange}
+              />
+            )}
 
             {/* Stock that arrived later against this booking's indent, each
                 receipt with its own status and pick list. */}
@@ -1630,185 +1811,6 @@ export const SalesBookingDrawer = () => {
                 ? (line, allocation) => { setAllocationReason(""); setAllocationToCancel({ line, allocation }); }
                 : undefined}
             />
-
-            {/*
-              ── THE OPEN INDENT ───────────────────────────────────────────────
-
-              What the customer is still waiting for, as lines rather than the
-              single number the tiles above carry.
-
-              This is the half of the booking with nothing to look at in the
-              table above it. A line stock could not cover AT ALL never became an
-              order row — confirmation only pushes one when `confirmedQty > 0` —
-              so it exists purely as a reservation and appears NOWHERE in Booking
-              Items. That is precisely the case the desk needs to catch when
-              checking a booking against the customer's paper PO, and until now
-              the screen could not show it.
-
-              Rendered for everyone who can open the drawer. The quantities are
-              not pricing — the money inside is gated separately, on the same
-              `mayPrice` the column above uses.
-            */}
-            {selected.indent && (
-              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Timer size={18} className="text-amber-600" />
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-800">
-                        Indent
-                        {selected.indent.indentNumber && (
-                          <span className="ml-2 font-mono text-xs font-bold text-slate-500">
-                            {selected.indent.indentNumber}
-                          </span>
-                        )}
-                      </h3>
-                      {/*
-                        Counted over the lines this card ACTUALLY shows — the
-                        partial ones. The standalone lines moved to their own
-                        table above, and a header figure that still counted
-                        them would not add up to the rows underneath it.
-                      */}
-                      <p className="text-[11px] text-slate-500">
-                        {selected.indent.lines.length === 0
-                          ? "Nothing outstanding — stock covered this booking in full."
-                          : partialRows.length === 0
-                            ? "Every outstanding line is standalone — see Standalone Indents above."
-                            : `${partialQty} pc(s) short on line(s) in Booking Items above`}
-                      </p>
-                      {/*
-                        Only alongside partial rows. With nothing partial left,
-                        the line above has already said the same thing, and
-                        saying it twice reads as two different facts.
-                      */}
-                      {standaloneCount > 0 && partialRows.length > 0 && (
-                        <p className="text-[11px] font-semibold text-amber-700">
-                          {standaloneCount} further material(s) ({standaloneQty} pc) are standalone —
-                          listed above, not here
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  {mayPrice && partialRows.length > 0 && (
-                    <span className="text-base font-black text-slate-900 tabular-nums">
-                      {formatRupees(partialAmount)}
-                    </span>
-                  )}
-                </div>
-
-                {partialRows.length > 0 && (
-                  <div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                          <tr>
-                            <th className="px-5 py-3 w-[26%] min-w-[150px]">SKU / Product Code</th>
-                            <th className="px-5 py-3 w-[20%] min-w-[130px]">MSIL Code</th>
-                            <th className="px-5 py-3 w-[22%] min-w-[150px]">Product Name</th>
-                            <th className="px-5 py-3 text-center w-[100px]">Quantity</th>
-                            <th className="px-5 py-3">Status</th>
-                            {mayPrice && <th className="px-5 py-3 text-right w-[130px]">Price</th>}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-sm">
-                          {partialRows.map((line) => {
-                            /*
-                              PARTIAL lines only. Each is the shortfall on a
-                              SKU that Booking Items above DOES carry, where it
-                              already shows as that row's pending quantity —
-                              here it is the LIVE reservation behind it, which
-                              is a different number as soon as stock arrives.
-
-                              The lines stock could not cover at all are in the
-                              Standalone Indents table under Booking Items.
-                              They were listed here too, under a sub-heading,
-                              until that became a second table: one SKU in two
-                              tables on one screen reads as two reservations,
-                              and the quantities appear to double.
-                            */
-                            const key = line.reservationId || line.skuCode;
-                            return (
-                              <tr key={key} className="align-top">
-                                <td className="px-5 py-3">
-                                  <CodeValue value={line.skuCode} />
-                                </td>
-                                <td className="px-5 py-3">
-                                  <CodeValue value={line.msilCode} tone="muted" />
-                                </td>
-                                <td className="px-5 py-3 text-slate-600">
-                                  {line.productName || (
-                                    <span className="text-slate-300" title="No name on the product master.">
-                                      —
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-5 py-3 text-center font-bold text-slate-700 tabular-nums">
-                                  {line.quantity}
-                                </td>
-                                <td className="px-5 py-3">
-                                  <span className="text-[11px] font-semibold text-slate-600">
-                                    {line.status}
-                                  </span>
-                                  {line.expiresOn && (
-                                    <div
-                                      className="text-[10px] text-slate-400"
-                                      title="The reservation lapses on this date unless it is filled first."
-                                    >
-                                      expires {new Date(line.expiresOn).toLocaleDateString()}
-                                    </div>
-                                  )}
-                                  {/* MSIL supply check: held lines get Convert / Cancel. */}
-                                  <HeldIndentStatus
-                                    line={line}
-                                    canDecide={mayDecideIndent}
-                                    onDone={refreshAfterSupplyChange}
-                                  />
-                                </td>
-                                {mayPrice && (
-                                  <td className="px-5 py-3 text-right whitespace-nowrap">
-                                    {line.unitPrice == null ? (
-                                      <span
-                                        className="text-[11px] font-semibold text-amber-600"
-                                        title="No rate for this SKU on the booking or in the product master."
-                                      >
-                                        Not rated
-                                      </span>
-                                    ) : (
-                                      <>
-                                        <div className="font-bold text-slate-800 tabular-nums">
-                                          {formatRupees(line.unitPrice)}
-                                        </div>
-                                        {line.amount != null && (
-                                          <div className="text-[11px] text-slate-500 tabular-nums">
-                                            {formatRupees(line.amount)}
-                                          </div>
-                                        )}
-                                      </>
-                                    )}
-                                  </td>
-                                )}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/60 rounded-b-xl text-xs text-slate-500">
-                      These are the LIVE reservations, not the quantity frozen onto the booking at
-                      confirmation — the two diverge as soon as stock arrives and auto-books part of
-                      the indent.
-                      {mayPrice && partialUnpriced > 0 && (
-                        <span className="text-amber-700 font-semibold">
-                          {" "}{partialUnpriced} line(s) could not be rated, so the total
-                          above leaves them out.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Footer */}

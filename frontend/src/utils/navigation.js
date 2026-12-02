@@ -68,8 +68,8 @@ const FALLBACK_MODULES = [
     icon: "Store",
     items: [
       { key: "dashboard", label: "Dashboard", path: "/", icon: "LayoutDashboard", any: [PERMISSIONS.VIEW_DASHBOARD] },
-      { key: "create_booking", label: "Create Booking", path: "/orders/new", icon: "PlusCircle", any: [PERMISSIONS.CREATE_ORDER, PERMISSIONS.VIEW_ALL_BOOKINGS] },
-      { key: "bulk_upload", label: "Bulk Upload", path: "/orders/bulk-upload", icon: "UploadCloud", any: [PERMISSIONS.CREATE_ORDER, PERMISSIONS.VIEW_ALL_BOOKINGS] },
+      { key: "create_booking", label: "Create Booking", path: "/orders/new", icon: "PlusCircle", any: [PERMISSIONS.VIEW_CREATE_BOOKING, PERMISSIONS.CREATE_ORDER, PERMISSIONS.VIEW_ALL_BOOKINGS] },
+      { key: "bulk_upload", label: "Bulk Upload", path: "/orders/bulk-upload", icon: "UploadCloud", any: [PERMISSIONS.VIEW_CREATE_BOOKING, PERMISSIONS.CREATE_ORDER, PERMISSIONS.VIEW_ALL_BOOKINGS] },
       { key: "booking_history", label: "Booking History", path: "/orders/history", icon: "History", any: [PERMISSIONS.VIEW_ORDERS] },
       { key: "indent_history", label: "Indent History", path: "/orders/indent-history", icon: "PackageX", any: [PERMISSIONS.VIEW_ORDERS] },
       { key: "catalogue", label: "Product Catalogue", path: "/inventory", icon: "Boxes", any: [PERMISSIONS.VIEW_CATALOGUE] },
@@ -97,7 +97,7 @@ const FALLBACK_MODULES = [
       // are `hidden` in backend/config/moduleRegistry.js for the same reason.
       { key: "ledger", label: "Stock Ledger", path: "/inventory/ledger", icon: "ScrollText", any: [PERMISSIONS.VIEW_STOCK_LEDGER] },
       { key: "imports", label: "Inventory Import", path: "/inventory/import", icon: "Upload", any: [PERMISSIONS.VIEW_INVENTORY] },
-      { key: "product_content", label: "Product Details", path: "/admin/product-details", icon: "Images", any: [PERMISSIONS.MANAGE_INVENTORY_MASTER] },
+      { key: "product_content", label: "Product Details", path: "/admin/product-details", icon: "Images", any: [PERMISSIONS.VIEW_PRODUCT_CONTENT, PERMISSIONS.MANAGE_INVENTORY_MASTER] },
     ],
   },
   {
@@ -115,9 +115,9 @@ const FALLBACK_MODULES = [
     items: [
       // Mirrors backend/config/moduleRegistry.js: the Admin Panel is for
       // administering the SYSTEM. Customer Management is its own entry below.
-      { key: "overview", label: "Admin Panel", path: "/admin", icon: "LayoutGrid", any: [PERMISSIONS.MANAGE_USERS, PERMISSIONS.MANAGE_ROLES] },
-      { key: "customers", label: "Customer Management", path: "/admin/customers", icon: "Store", any: [PERMISSIONS.MANAGE_CUSTOMER_USERS, PERMISSIONS.MANAGE_USERS] },
-      { key: "users", label: "Internal User Management", path: "/admin/users", icon: "Users", any: [PERMISSIONS.MANAGE_USERS] },
+      { key: "overview", label: "Admin Panel", path: "/admin", icon: "LayoutGrid", any: [PERMISSIONS.VIEW_ADMIN_OVERVIEW, PERMISSIONS.MANAGE_USERS, PERMISSIONS.MANAGE_ROLES] },
+      { key: "customers", label: "Customer Management", path: "/admin/customers", icon: "Store", any: [PERMISSIONS.VIEW_CUSTOMER_USERS, PERMISSIONS.MANAGE_CUSTOMER_USERS, PERMISSIONS.MANAGE_USERS] },
+      { key: "users", label: "Internal User Management", path: "/admin/users", icon: "Users", any: [PERMISSIONS.VIEW_USERS, PERMISSIONS.MANAGE_USERS] },
       // Roles & Permissions is deliberately absent: the matrix has one editor,
       // in the Employee Portal. See backend/config/moduleRegistry.js.
     ],

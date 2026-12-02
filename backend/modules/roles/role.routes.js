@@ -49,7 +49,21 @@ router.get('/my-access', getMyAccess);
  * `/my-access` above stays open to every signed-in account — it reports what
  * the caller may do, which is how any sidebar gets drawn.
  */
-router.use(authorize(PERMISSIONS.MANAGE_ROLES));
+/*
+ * ENTRY to the role screens. The writes below are cell-guarded (canCreate /
+ * canEdit / canDelete), so this only answers "may this account open Roles &
+ * Permissions at all".
+ *
+ * VIEW_ROLES is what the Roles & Permissions View cell compiles to now;
+ * MANAGE_ROLES stays so every role that reaches these screens today still does.
+ */
+router.use(authorize(
+  PERMISSIONS.VIEW_ROLES,
+  PERMISSIONS.MANAGE_ROLES,
+  PERMISSIONS.CREATE_ROLES,
+  PERMISSIONS.EDIT_ROLES,
+  PERMISSIONS.DELETE_ROLES,
+));
 
 // One key per write, as in the Employee Portal: reading the matrix and
 // rewriting it are different authorities.

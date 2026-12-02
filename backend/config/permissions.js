@@ -261,6 +261,45 @@ export const PERMISSIONS = {
   MANAGE_WORK_QUEUE_TRASH: 'manage_work_queue_trash',
 
   /**
+   * WORKS THE WHOLE QUEUE - sees everybody's tasks rather than their own,
+   * reassigns them, verifies them, moves their dates, stops a routine.
+   *
+   * Its own key because the predicate behind it was a hardcoded list of four
+   * ROLE NAMES - `['Super Admin', 'Admin', 'Management', 'HR']` - compiled into
+   * checklist.controller.js and delegation.controller.js. Nothing a Super Admin
+   * ticked could add a role to it or take one out, which is the defect: a
+   * supervisory role granted Work Queue -> View opened the screen and saw only
+   * the rows it happened to own, usually none.
+   *
+   * Deliberately NOT `manage_work_queue`, which is the obvious candidate and
+   * the wrong one: that key is part of WORK_QUEUE_DOER, so Billing, Accounts
+   * and Warehouse User all hold it, and using it here would hand every
+   * task-doer the whole queue.
+   */
+  ADMINISTER_WORK_QUEUE: 'administer_work_queue',
+
+  /**
+   * ── WRITE ACTIONS THAT USED TO SHARE ONE KEY ────────────────────────────
+   *
+   * A cell's Create, Edit, Delete and Approve are meant to be independently
+   * grantable. Several named the SAME key for two of them, and because `can()`
+   * admits on ANY of a cell's keys, ticking either lit both: unticking Create
+   * on Indent Stock Assignment left the Assign button working, because Edit
+   * still carried `assign_indent_stock`.
+   *
+   * Each action has its own key here. The old key stays a `legacy<Action>`
+   * admitter on every action it used to cover (config/moduleRegistry.js), so no
+   * stored role loses anything and no route had to change: the three cells
+   * below are guarded by their CELL, which resolves through the admitting list.
+   */
+  ASSIGN_INDENT_ALLOCATION: 'assign_indent_allocation',   // give arriving stock to an indent
+  AMEND_INDENT_ALLOCATION: 'amend_indent_allocation',     // move or cancel one already given
+  PURGE_WORK_QUEUE_TRASH: 'purge_work_queue_trash',       // empty the bin for good
+  RESTORE_WORK_QUEUE_TRASH: 'restore_work_queue_trash',   // take a task back out of it
+  BULK_DELETE_WORK_QUEUE: 'bulk_delete_work_queue',       // bulk-delete other people's tasks
+  BULK_UPDATE_WORK_QUEUE: 'bulk_update_work_queue',       // bulk status change on them
+
+  /**
    * The Activities log: who changed what, across the Work Queue.
    *
    * Split from VIEW_WORK_QUEUE for the same reason the Trash Bin was split from
@@ -271,6 +310,69 @@ export const PERMISSIONS = {
    * a doer needs in order to do tasks.
    */
   VIEW_WORK_QUEUE_ACTIVITY: 'view_work_queue_activity',
+
+  /**
+   * ── READ-ONLY VIEW KEYS ─────────────────────────────────────────────────
+   *
+   * Eight screens used to spell their View cell with the key that also
+   * authorises writing them, because they had no read key of their own:
+   *
+   *     Product Details      view = manage_inventory_master
+   *     Brands               view = configure_inventory
+   *     Indent Assignment    view = assign_indent_stock
+   *     FMS Masters          view = manage_o2d_masters
+   *     Deleted Tasks        view = manage_work_queue_trash
+   *     Customer Management  view = manage_customer_users | manage_users
+   *     Internal Users       view = manage_users
+   *     Roles & Permissions  view = manage_roles
+   *
+   * So "View only" was not a thing those screens could be granted: ticking the
+   * View box handed out the write key, and unticking Create or Edit revoked
+   * nothing while View stayed ticked. Each now has a key that grants READING
+   * AND NOTHING ELSE.
+   *
+   * NOBODY LOSES ACCESS ON THE DAY THIS SHIPS, and no role has to be re-seeded
+   * first. The old key is listed as a `legacyView` admitter on its cell (see
+   * config/moduleRegistry.js), so it still opens the screen it has always
+   * opened - it simply can no longer be ACQUIRED by ticking a View box.
+   *
+   * VIEW_CREATE_BOOKING is the same idea on the booking form: its View cell was
+   * `create_order`, so ticking "may look at the booking screen" granted "may
+   * submit a booking".
+   */
+  VIEW_CREATE_BOOKING: 'view_create_booking',
+  VIEW_PRODUCT_CONTENT: 'view_product_content',
+  VIEW_BRANDS: 'view_brands',
+  VIEW_INDENT_ASSIGNMENT: 'view_indent_assignment',
+  VIEW_O2D_MASTERS: 'view_o2d_masters',
+  VIEW_WORK_QUEUE_TRASH: 'view_work_queue_trash',
+  VIEW_ADMIN_OVERVIEW: 'view_admin_overview',
+  VIEW_CUSTOMER_USERS: 'view_customer_users',
+  VIEW_USERS: 'view_users',
+  VIEW_ROLES: 'view_roles',
+
+  /**
+   * Customer Management's writes, split per action the way Internal User
+   * Management's already were. All three used to compile to
+   * `manage_customer_users` OR `manage_users`, and because ticking a cell
+   * grants ALL of its keys, ticking any of them on the customer desk handed out
+   * `manage_users` - the unrestricted account-administration key, which widens
+   * the INTERNAL user list. `manage_customer_users` remains a legacy admitter
+   * on each write, so Sales keeps the screen it has always had.
+   */
+  CREATE_CUSTOMER_USERS: 'create_customer_users',
+  EDIT_CUSTOMER_USERS: 'edit_customer_users',
+  DELETE_CUSTOMER_USERS: 'delete_customer_users',
+
+  /**
+   * Choose which tier price a booking is quoted at.
+   *
+   * `PUT /sales/bookings/:id/pricing` was behind VIEW_PRICING, so the box that
+   * is supposed to mean "may read what we charge" also authorised changing what
+   * a customer is charged. Separated, with MANAGE_PRICING and RAISE_PO kept as
+   * legacy admitters so every account that prices bookings today still does.
+   */
+  SET_BOOKING_PRICING: 'set_booking_pricing',
 
   ACCESS_HRMS: 'access_hrms',                       // employee self-service
   MANAGE_HRMS_TEAM: 'manage_hrms_team',             // reporting manager
@@ -551,6 +653,10 @@ export const BASELINE_ROLE_PERMISSIONS = {
   // Oversight: read everything, approve, create nothing.
   Management: [
     ...PORTAL_BASICS,
+    // Works the whole Work Queue: everybody's tasks, not just its own. This
+    // was a compiled-in role name until the authority got a key - see
+    // ADMINISTER_WORK_QUEUE above.
+    PERMISSIONS.ADMINISTER_WORK_QUEUE,
     // Oversight over O2D: sees everything, approves exceptions, owns no stage.
     // Consistent with the role's existing shape — it approves adjustments and
     // counts without being able to create them.

@@ -47,7 +47,8 @@ router.post(
 );
 
 // The admin list: one row per catalogue SKU with whatever content it has.
-router.get('/', authorize(PERMISSIONS.MANAGE_INVENTORY_MASTER), list);
+// Product Details' own View cell, or the manage key that has always opened it.
+router.get('/', authorize(PERMISSIONS.VIEW_PRODUCT_CONTENT, PERMISSIONS.MANAGE_INVENTORY_MASTER), list);
 
 // ── One SKU ───────────────────────────────────────────────────────────────
 /**

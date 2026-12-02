@@ -20,6 +20,7 @@ import {
   portalsOf,
   servesPortal,
   getSubmodule,
+  keysAdmittingOn,
 } from '../config/moduleRegistry.js';
 import { currentPortal, isCurrentPortal } from '../config/portal.js';
 import { menuFor, resolveUserPermissions } from '../utils/roleResolver.js';
@@ -109,15 +110,24 @@ describe('customer vs internal user management', () => {
     const users = getSubmodule('administration', 'users').submodule;
 
     // Sales holds manage_customer_users and must reach Customer Management.
-    assert.ok(customers.actions.create.includes('manage_customer_users'));
-    // ...and must NOT reach Internal User Management, which is the escalation
-    // path: a salesperson who could create staff could create an Admin.
-    assert.ok(!users.actions.create.includes('manage_customer_users'));
+    // It ADMITS rather than being granted now - Customer Management's three
+    // writes each have a key of their own, because ticking any of them used to
+    // hand out `manage_users` as well. See `legacyView` in moduleRegistry.js.
+    assert.ok(keysAdmittingOn(customers, 'create').includes('manage_customer_users'));
+    assert.deepEqual(customers.actions.create, ['create_customer_users']);
+    // ...and it must NOT reach Internal User Management, which is the
+    // escalation path: a salesperson who could create staff could create an
+    // Admin. Asked of the ADMITTING list, so a legacy entry cannot sneak in.
+    assert.ok(!keysAdmittingOn(users, 'create').includes('manage_customer_users'));
     // Creating staff has had its own key since the per-action split
     // (CREATE_USERS in config/permissions.js); it used to be manage_users.
     assert.deepEqual(users.actions.create, ['create_users']);
-    // And the customer cell must not carry the staff one.
-    assert.ok(!customers.actions.create.includes('create_users'));
+    // And the customer cell must not carry the staff one, by either route.
+    assert.ok(!keysAdmittingOn(customers, 'create').includes('create_users'));
+
+    // Neither screen's View may hand out anything that authorises a write.
+    assert.deepEqual(customers.actions.view, ['view_customer_users']);
+    assert.deepEqual(users.actions.view, ['view_users']);
   });
 
   test('the role matrix is editable in exactly one domain', () => {

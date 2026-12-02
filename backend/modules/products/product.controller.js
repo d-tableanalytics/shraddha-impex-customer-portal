@@ -5,7 +5,7 @@ import { msilAppliesTo } from '../../utils/msilVisibility.js';
 import { withCatalogueBoxNoVisibility } from '../../utils/boxNoVisibility.js';
 import { prefixMatch, containsMatch, escapedTerm } from '../../utils/searchQuery.js';
 
-import { isSuperAdmin } from '../../middlewares/rbac.js';
+import { seesAllRecords } from '../../utils/dataScope.js';
 // Map brand param → correct Mongoose model
 // Any configured brand (utils/brandRegistry.js), by name or key in any case.
 const getModel = (brand) => {
@@ -63,9 +63,17 @@ export const getInventory = async (req, res, next) => {
     const EXPORT_CAP = 10000;
     const fetchLimit = exportAll ? EXPORT_CAP : skip + limit;
 
-    // Low Stock is an Admin-only tile, and the $expr count cannot use an index,
-    // so it is only run for the users who actually see it.
-    const wantsLowStock = isSuperAdmin(req.user);
+    /*
+     * Low Stock is an INTERNAL tile — it reports the business's own stock
+     * position, which is not a customer's business — and the $expr count cannot
+     * use an index, so it is only run for the readers who actually see it.
+     *
+     * Asked of `seesAllRecords` rather than `isSuperAdmin`: the wildcard test
+     * showed the tile to Super Admin alone, so an Inventory Manager or a custom
+     * role the Super Admin had ticked the catalogue for read 0 Low Stock on a
+     * catalogue that had plenty. See utils/dataScope.js.
+     */
+    const wantsLowStock = seesAllRecords(req.user);
 
     // MSIL Codes are only searchable by users they are shown to. Shared rule —
     // see utils/msilVisibility.js.

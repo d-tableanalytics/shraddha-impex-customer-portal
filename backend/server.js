@@ -10,6 +10,7 @@ import { runReservationExpiryChecks } from './modules/reservations/reservationEx
 import { runPoSettlement } from './modules/orders/poExpiryJob.js';
 import { seedDefaultRoles } from './config/seedRoles.js';
 import { startRoleSync, resolveUserPermissions } from './utils/roleResolver.js';
+import { isAccountActive, sweepSuspendedSockets } from './utils/accountStatus.js';
 import { seedBrands, loadBrands } from './utils/brandRegistry.js';
 // Imported for its side effect: registers a product model per brand as the
 // brand list loads, before anything asks for one.
@@ -60,8 +61,11 @@ io.use(async (socket, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     // An access token only, as middlewares/auth.js requires for the REST API.
     if (decoded.type && decoded.type !== 'access') return next();
-    const user = await User.findById(decoded.id).select('role status extraGrants');
-    if (user && user.status === 'Active') {
+    const user = await User.findById(decoded.id).select('role status extraGrants accessMode userGrants userPermissions');
+    // Status gate at the handshake, through the same predicate the REST side
+    // uses — a suspended account is archived out of `users`, so `user` is null
+    // for it and the socket connects anonymous (no rooms, no pushes).
+    if (isAccountActive(user) && user) {
       socket.data.userId = String(user._id);
       socket.data.role = user.role;
       // Decided once per connection; the browser reconnects when its access
@@ -160,6 +164,28 @@ const startServer = async () => {
    * a revoked permission stops working here within seconds of any save.
    */
   await startRoleSync();
+
+  /*
+   * ── DROPPING SOCKETS FOR ACCOUNTS THAT STOPPED BEING ACTIVE ─────────────
+   *
+   * A socket is authorised once, at connect. The server that performs a
+   * suspension cuts that user's sockets itself (utils/accountStatus.js), but
+   * it can only reach the sockets IT holds. Both portals run their own server
+   * over one database, so a suspension in the Employee Portal leaves the
+   * Customer Portal streaming to a suspended account until that socket happens
+   * to drop.
+   *
+   * This is the same cross-process problem as the role cache, and it is solved
+   * the same way: poll. One query per sweep over the distinct users currently
+   * holding a socket, not one per socket, and nothing at all when no socket is
+   * authenticated.
+   */
+  const socketSweepMs = Number(process.env.ACCOUNT_STATUS_SWEEP_MS) || 15_000;
+  const socketSweep = setInterval(() => {
+    sweepSuspendedSockets(io, User).catch((error) =>
+      console.error(`[Socket] Account status sweep failed: ${error.message}`));
+  }, socketSweepMs);
+  socketSweep.unref?.();
 
   /*
    * The brand list (utils/brandRegistry.js), on the same terms: the built-in

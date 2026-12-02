@@ -56,8 +56,35 @@ api.interceptors.request.use(
  */
 let refreshPromise = null;
 
-const clearSessionAndRedirect = () => {
+/**
+ * Where the reason for a forced sign-out is left for the login screen.
+ *
+ * sessionStorage, not a query string: the reason concerns the account and has
+ * no business being pasteable or bookmarkable, and it must not survive into a
+ * new tab opened later.
+ */
+export const ACCOUNT_NOTICE_KEY = 'accountNotice';
+
+/**
+ * Codes the server sends when ACCOUNT STATUS is what refused the request.
+ * Matched on the code rather than the prose so the wording can change without
+ * breaking this path (backend/utils/accountStatus.js).
+ */
+export const ACCOUNT_DENIAL_CODES = ['ACCOUNT_SUSPENDED', 'ACCOUNT_INACTIVE', 'ACCOUNT_UNAVAILABLE'];
+
+/** The account-status denial carried by an error, or null if it is not one. */
+export const accountDenialOf = (error) => {
+  const body = error?.response?.data;
+  if (!body?.code || !ACCOUNT_DENIAL_CODES.includes(body.code)) return null;
+  return { code: body.code, message: body.message || 'Your account is not active.' };
+};
+
+const clearSessionAndRedirect = (notice) => {
   localStorage.removeItem('token');
+  if (notice) {
+    // Best-effort: a blocked sessionStorage must not prevent the sign-out.
+    try { sessionStorage.setItem(ACCOUNT_NOTICE_KEY, notice); } catch { /* ignore */ }
+  }
   if (!window.location.pathname.startsWith('/login')) {
     window.location.href = '/login';
   }
@@ -137,6 +164,27 @@ api.interceptors.response.use(
      */
     const isCredentialCheck =
       url.includes('/auth/me/password') || url.includes('/auth/login');
+
+    /*
+     * ── THE ACCOUNT ITSELF WAS REFUSED ──────────────────────────────────────
+     *
+     * Handled before the refresh branch, and deliberately NOT refreshable.
+     *
+     * A suspended or deactivated account gets a 401 on every call, and the
+     * generic path would read that as an expired token: refresh, replay, get
+     * 401 again, and only then sign out — two extra round trips, both of which
+     * the server now also refuses. Worse, it would end on the blanket handler
+     * with no idea why, so the person landed on a bare login screen with no
+     * explanation for being thrown out mid-task.
+     *
+     * Short-circuiting here means one request, an immediate sign-out, and a
+     * message on the login screen that says what happened to their account.
+     */
+    const denial = status === 401 ? accountDenialOf(error) : null;
+    if (denial) {
+      clearSessionAndRedirect(denial.message);
+      return Promise.reject(error);
+    }
 
     const isRefreshable =
       status === 401 &&
