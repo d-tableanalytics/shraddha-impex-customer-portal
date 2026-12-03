@@ -84,6 +84,44 @@ export const committedElsewhere = async (skuCode, excludeReferenceId, session = 
 };
 
 /**
+ * How many of a booking line's units NEVER ACTUALLY LEFT inventory.
+ *
+ * WHY THIS IS NEEDED. `consumeStock` clamps the physical deduction at what is
+ * on hand, so a line confirmed for 7 against 4 real units ships 4 and files an
+ * oversold exception for the other 3. Nothing on the order line records that
+ * split — `confirmedQty` still reads 7 — so every later reversal
+ * (`adjustConsumedQty`) credited 7 units back to inventory when only 4 had
+ * gone. That is the mirror of the release defect this file already guards, and
+ * it is how 14305M-19 gained three units out of nothing on 27 Nov 2026:
+ *
+ *     14:28  PO raised   — confirmedQty 7, on hand 4 → 4 issued, 3 reported
+ *     15:41  line amended to 0 → +7 credited, stock 0 → 7
+ *     16:12  a person noticed and hand-adjusted it back to 4
+ *
+ * The exception raised at 14:28 is the only record of the shortfall, so it is
+ * what the reversal has to consult. Scoped to (sku, booking) because that is
+ * the granularity `consumeStock` reports at, and to `source: 'consume'` so a
+ * discrepancy raised by a RELEASE can never be subtracted twice.
+ *
+ * Only OPEN exceptions count. Resolving one is a person stating the shortfall
+ * has been dealt with — by a recount, by found stock, by reducing the booking
+ * — and from that point the line's own figures are the truth again.
+ */
+export const unaccountedConsume = async (skuCode, referenceId, session = null) => {
+  if (!skuCode || !referenceId) return 0;
+  const opts = session ? { session } : {};
+  const [row] = await OversoldException.aggregate([
+    {
+      $match: {
+        skuCode, transactionId: referenceId, source: 'consume', status: 'Open',
+      },
+    },
+    { $group: { _id: null, short: { $sum: { $ifNull: ['$shortfall', 0] } } } },
+  ], opts);
+  return Math.max(0, row?.short ?? 0);
+};
+
+/**
  * Record that `requested` units were asked for and only `applied` could be
  * accounted for. The remainder is a discrepancy, not stock.
  *
@@ -130,4 +168,4 @@ export const reportStockDiscrepancy = async ({
   }
 };
 
-export default { reportStockDiscrepancy, committedElsewhere };
+export default { reportStockDiscrepancy, committedElsewhere, unaccountedConsume };

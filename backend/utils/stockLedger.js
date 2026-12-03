@@ -1,6 +1,6 @@
 import { allBrandModels } from './brandAccess.js';
 import { recordStockMovement } from './dualWrite.js';
-import { reportStockDiscrepancy, committedElsewhere } from './stockInvariant.js';
+import { reportStockDiscrepancy, committedElsewhere, unaccountedConsume } from './stockInvariant.js';
 
 /**
  * Stock ledger for booked quantities.
@@ -324,10 +324,32 @@ export const consumeStock = async (product, qty, session = null, ctx = null) => 
  *
  * Using the reserved-state helpers here would corrupt bookedQuantity, which no
  * longer carries this booking's units.
+ *
+ * GIVING BACK ONLY WHAT ACTUALLY LEFT.
+ *
+ * This is the reversal of consumeStock, and for a long time it was the one
+ * movement in this file that was not capped at what inventory could account
+ * for. consumeStock clamps its physical deduction at `onHand` and REPORTS the
+ * remainder (see its header); this credited `fromQty - toQty` unconditionally.
+ * On a line that shipped 4 of its 7 confirmed units, reducing it to zero
+ * credited 7 — minting the three units consumeStock had just refused to
+ * invent, and breaking the invariant from the other direction.
+ *
+ * The shortfall consumeStock reported is now subtracted here
+ * (`unaccountedConsume`, utils/stockInvariant.js), so the two are symmetric:
+ * units that never left cannot come back. Whatever still cannot be credited is
+ * reported rather than dropped, exactly as releaseStock does.
+ *
+ * For a healthy line — nothing short-applied, no open exception — the cap is
+ * arithmetically equal to the full amount and this is byte-for-byte the
+ * previous behaviour.
+ *
+ * @returns {Promise<{ok: boolean, applied: number}>} `applied` is what actually
+ *          moved, which is NOT always `|toQty - fromQty|` on a broken line.
  */
 export const adjustConsumedQty = async (product, fromQty, toQty, session = null, ctx = null) => {
   const delta = toQty - fromQty;
-  if (delta === 0) return { ok: true };
+  if (delta === 0) return { ok: true, applied: 0 };
   const Model = product.constructor;
   const opts = session ? { session } : {};
 
@@ -337,7 +359,7 @@ export const adjustConsumedQty = async (product, fromQty, toQty, session = null,
       { $inc: { availableForSale: -delta, totalAvailableQuantity: -delta } },
       { new: true, ...opts },
     );
-    if (!updated) return { ok: false };
+    if (!updated) return { ok: false, applied: 0 };
     product.availableForSale = updated.availableForSale;
     product.totalAvailableQuantity = updated.totalAvailableQuantity;
 
@@ -355,22 +377,47 @@ export const adjustConsumedQty = async (product, fromQty, toQty, session = null,
         reasonCode: ctx?.reasonCode,
       }],
     });
-    return { ok: true };
+    return { ok: true, applied: delta };
   }
 
   const give = -delta;
+
+  // The units this line was credited with holding but which never physically
+  // left. Consulted on EVERY reversal rather than only a suspect one: unlike
+  // releaseStock there is no counter still holding these units, so there is no
+  // arithmetic tell that the row is broken. One indexed read on a path that
+  // runs when a desk amends or cancels a booking after its PO — rare, and the
+  // alternative is crediting stock that does not exist.
+  const short = await unaccountedConsume(product.skuCode, ctx?.referenceId ?? null, session);
+  const credit = short > 0 ? Math.max(0, Math.min(give, fromQty - short)) : give;
+
+  if (credit === 0) {
+    // Nothing on this line ever reached inventory. Crediting `give` here is
+    // precisely the defect; leave stock alone and raise the exception. Read
+    // fresh so the exception records the position as it actually is — the
+    // caller's `product` may have been loaded before other lines moved it.
+    const fresh = await Model.findById(product._id, null, opts);
+    await reportStockDiscrepancy({
+      product: fresh || product, requested: give, applied: 0, operation: 'release', ctx, session,
+    });
+    return { ok: true, applied: 0 };
+  }
+
   const updated = await Model.findByIdAndUpdate(
     product._id,
-    { $inc: { availableForSale: give, totalAvailableQuantity: give } },
+    { $inc: { availableForSale: credit, totalAvailableQuantity: credit } },
     { new: true, ...opts },
   );
-  if (!updated) return { ok: false };
+  if (!updated) return { ok: false, applied: 0 };
   product.availableForSale = updated.availableForSale;
   product.totalAvailableQuantity = updated.totalAvailableQuantity;
 
   // Already-consumed line reduced: goods come back into stock. Recorded as a
   // signed ADJUSTMENT rather than a RECEIPT — nothing was received from a
   // supplier, a commitment was walked back.
+  //
+  // `credit`, not `give` — the ledger records what actually moved, the same
+  // rule releaseStock and consumeStock follow.
   await recordStockMovement({
     product,
     workflow: ctx?.workflow || 'adjust-consumed',
@@ -378,13 +425,19 @@ export const adjustConsumedQty = async (product, fromQty, toQty, session = null,
     actor: ctx?.actor, req: ctx?.req,
     movements: [{
       movementType: 'ADJUSTMENT',
-      quantity: give,
-      beforeQuantity: updated.totalAvailableQuantity - give,
+      quantity: credit,
+      beforeQuantity: updated.totalAvailableQuantity - credit,
       afterQuantity: updated.totalAvailableQuantity,
       reasonCode: ctx?.reasonCode || 'DATA_ENTRY',
     }],
   });
-  return { ok: true };
+
+  // The uncredited remainder is a fact about the data, not stock. Silently
+  // dropping it is how the original defect stayed invisible.
+  await reportStockDiscrepancy({
+    product: updated, requested: give, applied: credit, operation: 'release', ctx, session,
+  });
+  return { ok: true, applied: credit };
 };
 
 /**

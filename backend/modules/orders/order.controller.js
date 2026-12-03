@@ -809,11 +809,20 @@ export const cancelBooking = async (req, res, next) => {
         // Its open indent goes with it: a cancelled booking's remainder must not
         // be booked later for a customer who no longer wants it.
         closeIndent: `Booking ${orderNumber} cancelled by ${byName}${reason ? ` — ${reason}` : ''}`,
+        // `remarks` is DELIBERATELY not touched — see the note in
+        // modules/orders/poExpiryJob.js. It used to be rewritten to
+        // "Cancelled by X — reason. {original}", which pushed the desk's own
+        // note out of view and backdated the cancellation onto the booking's
+        // creation row on the Activity screen.
+        //
+        // `cancellationReason` keeps carrying the REASON and only the reason.
+        // WHO cancelled is already recorded three times below — in the audit
+        // entry's prose, in its `meta.reason`, and on the status-change
+        // timeline row — so nothing is lost by not duplicating it here.
         set: (row) => ({
           status: 'Cancelled',
           cancelledAt: now,
           cancellationReason: reason || null,
-          remarks: `Cancelled by ${byName}${reason ? ` — ${reason}` : ''}. ${row.remarks || ''}`.trim(),
           ...releasedAllocations(row, now),
         }),
         ctx: {

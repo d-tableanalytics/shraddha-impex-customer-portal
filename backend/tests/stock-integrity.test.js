@@ -53,7 +53,9 @@ const { default: OversoldException } = await import('../models/OversoldException
 const { default: InventoryConfig } = await import('../models/InventoryConfig.js');
 const { Product, createProductModel } = await import('../models/Product.js');
 const { seedBrands } = await import('../utils/brandRegistry.js');
-const { releaseStock, consumeStock, reserveStock } = await import('../utils/stockLedger.js');
+const {
+  releaseStock, consumeStock, reserveStock, adjustConsumedQty,
+} = await import('../utils/stockLedger.js');
 const { syncLegacyStock } = await import('../modules/inventory/balance.service.js');
 
 let server;
@@ -440,5 +442,130 @@ describe('The 14305M-19 sequence', () => {
       `phantom stock: afs ${end.availableForSale} > total ${end.totalAvailableQuantity}`,
     );
     assert.equal(end.bookedQuantity, 0);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// DEFECT 5 — adjustConsumedQty credited back units that never left
+//
+// The mirror of DEFECT 3. consumeStock clamps its physical deduction at what
+// is on hand and reports the rest; its reversal did not, so reducing a line
+// that had shipped 4 of its 7 confirmed units credited inventory with 7.
+// Observed on 14305M-19 on 27 Nov 2026 and corrected by hand the same evening.
+// ════════════════════════════════════════════════════════════════════════════
+
+describe('adjustConsumedQty', () => {
+  test('ADJ-01 a healthy reversal is unchanged: everything consumed comes back', async () => {
+    const p = await product('ADJ-1', { total: 10 });
+    assert.equal(await consumeStock(p, 4, null, { referenceId: 'BO-ADJ-1' }), true);
+    await consistent('ADJ-1');
+
+    const live = await Product.findById(p._id);
+    const { ok, applied } = await adjustConsumedQty(live, 4, 0, null, {
+      workflow: 'sales-desk-edit', referenceType: 'booking', referenceId: 'BO-ADJ-1',
+    });
+    assert.equal(ok, true);
+    assert.equal(applied, 4);
+
+    const after = await consistent('ADJ-1');
+    assert.equal(after.totalAvailableQuantity, 10);
+    assert.equal(after.availableForSale, 10);
+    assert.equal(after.bookedQuantity, 0);
+    assert.equal(await OversoldException.countDocuments({ skuCode: 'ADJ-1' }), 0);
+  });
+
+  test('ADJ-02 a line that shipped 4 of 7 gives back 4, not 7 — no phantom stock', async () => {
+    // The 27 Nov 2026 sequence on 14305M-19, exactly.
+    //   14:25  booking confirmed for 7 against 4 real units (afs already phantom)
+    //   14:28  PO raised  → 4 issued, 3 reported as unaccounted for
+    //   15:41  line amended to 0 → credited +7, stock went 0 → 7
+    const ctx = { workflow: 'po-settlement-consume', referenceType: 'booking', referenceId: 'BO-TEST-239' };
+    const p = await product('ADJ-2', { total: 4, booked: 0, afs: 7 });
+
+    assert.equal(await consumeStock(p, 7, null, ctx), true);
+    const shipped = await fresh('ADJ-2');
+    assert.equal(shipped.totalAvailableQuantity, 0, 'physical stock should stop at zero');
+    assert.equal(
+      await OversoldException.countDocuments({ skuCode: 'ADJ-2', source: 'consume', status: 'Open' }), 1,
+      'consumeStock must report the 3 units it could not issue',
+    );
+
+    const live = await Product.findById(p._id);
+    const { ok, applied } = await adjustConsumedQty(live, 7, 0, null, {
+      workflow: 'sales-desk-edit', referenceType: 'booking', referenceId: 'BO-TEST-239',
+    });
+    assert.equal(ok, true);
+    assert.equal(applied, 4, 'credited more than physically left — the defect is back');
+
+    const after = await consistent('ADJ-2');
+    assert.equal(after.totalAvailableQuantity, 4, 'stock was invented: 4 units left, more came back');
+    assert.equal(after.availableForSale, 4);
+
+    // The uncredited remainder is written down, not dropped.
+    const raised = await OversoldException.findOne({ skuCode: 'ADJ-2', source: 'release' }).lean();
+    assert.ok(raised, 'the 3 units that could not be credited were silently dropped');
+    assert.equal(raised.shortfall, 3);
+
+    // And the ledger says 4 moved, not 7.
+    const mv = await StockMovement.find({ skuCode: 'ADJ-2', movementType: 'ADJUSTMENT' }).lean();
+    assert.equal(mv.length, 1);
+    assert.equal(mv[0].quantity, 4);
+  });
+
+  test('ADJ-03 a partial reduction is capped the same way', async () => {
+    const ctx = { referenceType: 'booking', referenceId: 'BO-ADJ-3' };
+    const p = await product('ADJ-3', { total: 4, booked: 0, afs: 7 });
+    assert.equal(await consumeStock(p, 7, null, ctx), true);
+
+    // 7 → 5 asks for 2 back, and 2 is within the 4 that actually shipped.
+    const live = await Product.findById(p._id);
+    const { applied } = await adjustConsumedQty(live, 7, 5, null, ctx);
+    assert.equal(applied, 2);
+    const after = await consistent('ADJ-3');
+    assert.equal(after.totalAvailableQuantity, 2);
+  });
+
+  test('ADJ-04 a line that never reached inventory credits nothing', async () => {
+    const ctx = { referenceType: 'booking', referenceId: 'BO-ADJ-4' };
+    const p = await product('ADJ-4', { total: 0, booked: 0, afs: 5 });
+    assert.equal(await consumeStock(p, 5, null, ctx), true);
+
+    const live = await Product.findById(p._id);
+    const { ok, applied } = await adjustConsumedQty(live, 5, 0, null, ctx);
+    assert.equal(ok, true);
+    assert.equal(applied, 0);
+
+    const after = await fresh('ADJ-4');
+    assert.equal(after.totalAvailableQuantity, 0, 'five units appeared from nowhere');
+    assert.equal(
+      await OversoldException.countDocuments({ skuCode: 'ADJ-4', source: 'release' }), 1,
+      'the refusal to credit must be recorded for a person to act on',
+    );
+  });
+
+  test('ADJ-05 a RESOLVED exception stops capping — the line is the truth again', async () => {
+    const ctx = { referenceType: 'booking', referenceId: 'BO-ADJ-5' };
+    const p = await product('ADJ-5', { total: 4, booked: 0, afs: 7 });
+    assert.equal(await consumeStock(p, 7, null, ctx), true);
+
+    // A person recounted and found the three units; the shortfall is settled.
+    await OversoldException.updateMany(
+      { skuCode: 'ADJ-5', source: 'consume' },
+      { $set: { status: 'Resolved', resolution: 'stock-found' } },
+    );
+
+    const live = await Product.findById(p._id);
+    const { applied } = await adjustConsumedQty(live, 7, 0, null, ctx);
+    assert.equal(applied, 7, 'a settled shortfall must not go on capping the reversal');
+  });
+
+  test('ADJ-06 another booking\'s shortfall never caps this one', async () => {
+    const p = await product('ADJ-6', { total: 4, booked: 0, afs: 7 });
+    assert.equal(await consumeStock(p, 7, null, { referenceId: 'BO-OTHER' }), true);
+
+    // Same SKU, different booking: this line shipped everything it claimed.
+    const live = await Product.findById(p._id);
+    const { applied } = await adjustConsumedQty(live, 2, 0, null, { referenceId: 'BO-MINE' });
+    assert.equal(applied, 2);
   });
 });

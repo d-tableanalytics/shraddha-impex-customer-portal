@@ -433,7 +433,10 @@ describe('Durable event coverage', () => {
     assert.equal(row.details.statusTo, 'Cancelled');
   });
 
-  test('CV-03 a pre-PO booking amendment is recorded as its own event', async () => {
+  // The label deliberately does NOT say "(pre-PO)": the desk can amend a
+  // booking after its PO too, and that edit credits physical stock back. See
+  // AUDIT_ACTIONS in modules/inventory/activity.service.js.
+  test('CV-03 a booking amendment is recorded as its own event', async () => {
     await product('CV-3', 50);
     await auditRow('CV-3', 'Booking Edited (Sales)',
       'Booking BO-CV-3 line CV-3 changed from 12 to 5 before PO.',
@@ -442,7 +445,7 @@ describe('Durable event coverage', () => {
     const { records } = await feed('CV-3');
     const row = records.find((r) => r.activityType === 'AUDIT_EVENT');
     assert.ok(row);
-    assert.equal(row.action, 'Booking quantity amended (pre-PO)');
+    assert.equal(row.action, 'Booking quantity amended');
     assert.equal(row.details.bookingId, 'BO-CV-3');
     assert.equal(row.details.sourceModule, 'Sales Desk');
   });
@@ -693,6 +696,44 @@ describe('Durable event coverage', () => {
       assert.equal(known, knownAfter, `a half-known before/after pair on ${r.activityType}`);
       if (known) assert.ok(r.balanceKind, `a before/after pair with no balanceKind on ${r.activityType}`);
     }
+  });
+
+  /**
+   * The question this screen is asked more than any other: "stock was 11, why
+   * did only 7 confirm?" The Stock column shows ON HAND; a booking is granted
+   * from AVAILABLE TO SELL. A partial fill means the booking took every
+   * sellable unit there was, so the row can say so without storing anything.
+   */
+  test('RQ-07 a partial confirmation says what was available at the time', async () => {
+    const p = await product('RQ-7', 11);
+    // 4 units already held by someone else's booking: on hand 11, available 7.
+    await createProductModel('Koken').updateOne(
+      { _id: p._id }, { $set: { bookedQuantity: 4, availableForSale: 7 } },
+    );
+    await book(U.alice, p, 10); // 7 from stock, 3 to indent
+
+    const { records } = await feed('RQ-7');
+    const created = records.find((r) => r.activityType === 'BOOKING_CREATED');
+    assert.ok(created);
+    assert.equal(created.action, 'Booking partially confirmed');
+    assert.match(created.description, /10 Units requested/);
+    assert.match(created.description, /7 Units confirmed from stock/);
+    assert.match(created.description, /3 Units to indent/);
+    assert.match(
+      created.description,
+      /7 Units was all that was available to sell at the time/,
+      'the split is unexplained without it — this is the 14305M-19 question',
+    );
+  });
+
+  test('RQ-08 a fully confirmed booking does not explain a split it never made', async () => {
+    const p = await product('RQ-8', 20);
+    await book(U.alice, p, 5);
+
+    const { records } = await feed('RQ-8');
+    const created = records.find((r) => r.activityType === 'BOOKING_CREATED');
+    assert.ok(created);
+    assert.doesNotMatch(created.description, /available to sell at the time/);
   });
 
   test('RQ-06 before/after are never fabricated when the record cannot supply them', async () => {

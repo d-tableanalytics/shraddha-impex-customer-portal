@@ -488,6 +488,34 @@ export const describeBookingCreated = (line, extra = {}) => {
   if (confirmed) parts.push(`${units(confirmed)} confirmed from stock`);
   if (pending) parts.push(`${units(pending)} to indent`);
 
+  /**
+   * WHY THE SPLIT FELL WHERE IT DID.
+   *
+   * The commonest question this screen gets asked is "stock was 11, why did
+   * only 7 confirm?" — because the Stock column shows ON HAND and a booking is
+   * granted from AVAILABLE TO SELL (on hand minus what other bookings already
+   * hold). The two are different numbers and the row never said so.
+   *
+   * On a partial confirmation the answer is already implied by the figures: a
+   * partial fill means the booking took every sellable unit there was, so
+   * availability at that moment IS what it confirmed. Allocations of indent
+   * stock made later are added to `confirmedQty` afterwards, so they are
+   * subtracted back out — otherwise a line topped up in December would claim
+   * November had more stock than it did.
+   *
+   * Derived, never stored: no historical row has to be rewritten for this to
+   * read correctly, and nothing here can disagree with the ledger.
+   */
+  const allocated = (line.allocations || [])
+    .filter((a) => a.status !== 'Cancelled')
+    .reduce((n, a) => n + (a.quantity || 0), 0);
+  const availableThen = Math.max(0, confirmed - allocated);
+  if (pending > 0) {
+    parts.push(availableThen > 0
+      ? `${units(availableThen)} was all that was available to sell at the time`
+      : 'nothing was available to sell at the time');
+  }
+
   return {
     id: `ORD-${line.orderId}-${line.skuCode}-created`,
     source: 'booking',
@@ -788,7 +816,12 @@ const AUDIT_ACTIONS = Object.freeze({
   'Reservation Updated': { label: 'Selection list quantity changed', module: 'Selection List' },
   'Reservation Cancelled': { label: 'Selection list line removed', module: 'Selection List' },
   'Reservation Confirmed': { label: 'Booking confirmed', module: 'Booking' },
-  'Booking Edited (Sales)': { label: 'Booking quantity amended (pre-PO)', module: 'Sales Desk' },
+  // NOT "(pre-PO)". The desk can amend a booking after its PO too — the edit
+  // path dispatches on the line's `stockState`, not on the stage — and
+  // labelling every amendment pre-PO made a post-PO stock credit read as a
+  // harmless pre-PO tweak on the Activity screen. The stage belongs in the
+  // row's own description, where it is known, not in a blanket label.
+  'Booking Edited (Sales)': { label: 'Booking quantity amended', module: 'Sales Desk' },
   'Booking Priced': { label: 'Booking priced', module: 'Sales Desk' },
   'Booking Cancelled': { label: 'Booking cancelled', module: 'Booking' },
   'Cancel Booking': { label: 'Booking cancelled', module: 'Booking' },

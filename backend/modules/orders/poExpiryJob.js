@@ -201,12 +201,20 @@ const settleOnce = async ({ dryRun = false } = {}) => {
               if (daysSince(bookingDateOf(fresh[0])) < PO_DEADLINE_DAYS) return 'not-due';
               return null;
             },
+            // `remarks` is DELIBERATELY not touched. It used to be rewritten to
+            // "Auto-cancelled: no PO raised within 7 days. {original}", which
+            // backdated the cancellation onto the booking's own note: the
+            // Activity row for a booking confirmed on 18 Nov then read as
+            // though it had been cancelled that afternoon, and the remark the
+            // desk actually wrote was pushed out of view. The cancellation has
+            // three fields of its own below, and the status change is its own
+            // row on every screen that shows this — a second copy inside the
+            // booking's note was never the record, only a confusing echo.
             set: (row) => ({
               status: 'Cancelled',
               autoCancelledAt: now,
               cancelledAt: now,
               cancellationReason: `No PO raised within ${PO_DEADLINE_DAYS} days`,
-              remarks: `Auto-cancelled: no PO raised within ${PO_DEADLINE_DAYS} days. ${row.remarks || ''}`.trim(),
               ...releasedAllocations(row, now),
             }),
             ctx: {
