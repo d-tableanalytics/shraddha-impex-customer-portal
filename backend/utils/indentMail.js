@@ -81,9 +81,29 @@ export const customerBlock = (customer = {}, { audience = 'customer' } = {}) => 
   // mailbox with no phone number on it cannot pick the phone up.
   const forSupport = audience === 'support';
 
+  /*
+   * CUSTOMER NAME AND COMPANY NAME ARE SEPARATE FACTS.
+   *
+   * `customerName` is the account's own name — the legal or trading name the
+   * master record carries — and `company` is the company it trades under. They
+   * are maintained independently and are routinely different.
+   *
+   * `customerName` therefore LEADS the fallback chain. It used to be absent
+   * from it entirely, so an account with both filled in was headed with its
+   * CONTACT's name, and an account with only a company was headed with the
+   * company under a label that said "Customer Name" — two different fields
+   * printed under one heading, which is exactly the conflation this separates.
+   *
+   * The chain is kept behind it for LEGACY accounts, which predate
+   * `customerName` and have nothing else to be named by. `contact` is listed
+   * separately when it is a different person, rather than standing in for the
+   * customer.
+   */
+  const contact = customer.user || customer.name || null;
   const rows = [
-    ['Customer Name', customer.user || customer.name || customer.company || '—'],
-    ['Account / Company', customer.company || '—'],
+    ['Customer Name', customer.customerName || contact || customer.company || '—'],
+    ['Company Name', customer.company || '—'],
+    ...(contact && contact !== (customer.customerName || null) ? [['Contact', contact]] : []),
     ['Email', customer.email || '—'],
     ...(forSupport ? [
       ['Phone', customer.phone || '—'],

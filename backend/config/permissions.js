@@ -241,6 +241,27 @@ export const PERMISSIONS = {
   VIEW_WORK_QUEUE: 'view_work_queue',               // task lists, My Day, drilldowns
   CREATE_WORK_QUEUE_TASK: 'create_work_queue_task', // delegate a new task
   ASSIGN_WORK_QUEUE_TASK: 'assign_work_queue_task', // set or change who a task is delegated to
+
+  /**
+   * ACT ON BEHALF OF THE PERSON A TASK IS ASSIGNED TO.
+   *
+   * The Process Coordinator's key. It answers "may I work somebody else's
+   * task", which nothing could express before: the only predicate that widened
+   * a task's audience was `administer_work_queue` (see `isManager` in the
+   * Delegation and Checklist controllers), and that is the whole queue —
+   * the trash bin's neighbours, the routine catalogue, the department
+   * scoreboards. A PC needs none of that.
+   *
+   * It grants the DOER's powers on another person's row, and deliberately not
+   * the ASSIGNER's: the PC may move the work along and finish it, and may not
+   * rewrite the terms of it (title, due date, whether it needs verifying) or
+   * sign off their own completion. Every mandatory field, evidence rule and
+   * verification gate applies to them exactly as it applies to the doer.
+   *
+   * The row's `doerId` never moves — see `relationTo`. Who actually pressed
+   * the button is recorded on the row and in the activity log.
+   */
+  ACT_ON_BEHALF_WORK_QUEUE: 'act_on_behalf_work_queue',
   EDIT_WORK_QUEUE_TASK: 'edit_work_queue_task',     // subtasks, remarks, due date, reminders, follow-ups
   COMPLETE_WORK_QUEUE_TASK: 'complete_work_queue_task', // verify & complete
   MANAGE_WORK_QUEUE: 'manage_work_queue',           // delete a task, and bulk status/delete
@@ -424,7 +445,20 @@ const PORTAL_BASICS = [
 const WORK_QUEUE_DOER = [
   PERMISSIONS.VIEW_WORK_QUEUE,
   PERMISSIONS.CREATE_WORK_QUEUE_TASK,
-  PERMISSIONS.ASSIGN_WORK_QUEUE_TASK,
+  /**
+   * ASSIGN_WORK_QUEUE_TASK IS DELIBERATELY NOT HERE ANY MORE.
+   *
+   * It was, and that is what let the Billing team hand work to other people:
+   * every role that does tasks held the key that decides WHO does them. Naming
+   * a doer is a scheduling decision, not part of doing your own work, so it
+   * now belongs to the PC role alone (plus the wildcard — see the note on PC
+   * in BASELINE_ROLE_PERMISSIONS below).
+   *
+   * Nothing a doer does day to day needs it. Completing, remarking, revising
+   * subtasks, attaching evidence and submitting for verification all answer to
+   * the keys that remain. The one thing it costs a non-PC role is creating a
+   * delegated task for somebody else, which is the restriction.
+   */
   PERMISSIONS.EDIT_WORK_QUEUE_TASK,
   PERMISSIONS.COMPLETE_WORK_QUEUE_TASK,
   PERMISSIONS.MANAGE_WORK_QUEUE,
@@ -507,6 +541,39 @@ export const BASELINE_ROLE_PERMISSIONS = {
   HR: [
     ...PORTAL_BASICS,
     PERMISSIONS.ADMINISTER_HRMS,
+  ],
+
+  /**
+   * PC - the Process Coordinator.
+   *
+   * The only role that SCHEDULES work. It holds the doer bundle like everybody
+   * else, plus the two keys nobody else has:
+   *
+   *   assign_work_queue_task     naming or changing a task's doer - creating a
+   *                              delegated task for somebody else, editing a
+   *                              buddy chain, reassigning a checklist
+   *                              occurrence, pinning a buddy row
+   *   act_on_behalf_work_queue   working and completing a task that is
+   *                              assigned to somebody else, without becoming
+   *                              its owner
+   *
+   * It is NOT an administrative role. It does not hold administer_work_queue,
+   * so the routine catalogue, the department scoreboards, the trash bin and
+   * the whole-company task list stay closed to it; and it does not hold a
+   * single key outside the Work Queue and FMS. "PC may act for employees" is
+   * two capabilities, not a promotion.
+   *
+   * The wildcard roles (Super Admin, Admin) also satisfy both keys. That is a
+   * deliberate, confirmed exception: break-glass has to exist, or an absent PC
+   * leaves nobody in the business able to re-point a task.
+   */
+  PC: [
+    ...PORTAL_BASICS,
+    ...WORK_QUEUE_DOER,
+    PERMISSIONS.ASSIGN_WORK_QUEUE_TASK,
+    PERMISSIONS.ACT_ON_BEHALF_WORK_QUEUE,
+    PERMISSIONS.VIEW_O2D,
+    PERMISSIONS.WORK_O2D_STAGE,
   ],
 
   /**

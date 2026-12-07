@@ -2,6 +2,7 @@ import Order, { LINE_ORDER } from '../../models/Order.js';
 import Reservation from '../../models/Reservation.js';
 import User from '../../models/User.js';
 import { isMsilCustomer } from '../../utils/moq.js';
+import { currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 
 /**
  * The weekly Booking & Indent History report: what goes in it.
@@ -148,7 +149,13 @@ export const gatherBookingRows = async ({ from, to }) => {
     + 'brand bookedQty confirmedQty pendingQty requestedQty lineSeq',
   ).sort({ createdAt: 1, orderId: 1, ...LINE_ORDER }).lean();
 
-  const byId = await customerIndex(orders.map((o) => o.user));
+  const [byId, msil] = await Promise.all([
+    customerIndex(orders.map((o) => o.user)),
+    // The report is a NEWLY generated document, so it quotes the MSIL code the
+    // Inventory Master holds today rather than the snapshot stamped on each
+    // line when it was booked. See utils/msilResolver.js.
+    currentMsilCodes(orders),
+  ]);
 
   return orders.map((o) => ({
     ...customerBlock(byId.get(String(o.user)), {
@@ -161,7 +168,7 @@ export const gatherBookingRows = async ({ from, to }) => {
     poNumber: realPoNumber(o.poNumber),
     status: o.status || null,
     skuCode: o.skuCode || null,
-    msilCode: o.msilCode || null,
+    msilCode: resolveMsil(msil, o),
     brand: o.brand || null,
     bookedQty: o.bookedQty ?? o.requestedQty ?? 0,
     confirmedQty: o.confirmedQty ?? 0,
@@ -181,11 +188,15 @@ export const gatherBookingRows = async ({ from, to }) => {
 export const gatherIndentRows = async ({ from, to }) => {
   const reservations = await Reservation.find(
     { status: { $in: INDENT_STATUSES }, createdAt: { $gte: from, $lt: to } },
-    'reservationId customerId indentNumber poNumber skuCode msilCode quantity status '
+    // `productId` for the MSIL resolution, not for display.
+    'reservationId customerId productId indentNumber poNumber skuCode msilCode quantity status '
     + 'createdAt updatedAt scheduledDate',
   ).sort({ createdAt: 1 }).lean();
 
-  const byId = await customerIndex(reservations.map((r) => r.customerId));
+  const [byId, msil] = await Promise.all([
+    customerIndex(reservations.map((r) => r.customerId)),
+    currentMsilCodes(reservations),
+  ]);
 
   // An indent id and its booking id share a sequence number and differ only in
   // the prefix. Asked of the orders collection rather than assumed — a
@@ -220,7 +231,7 @@ export const gatherIndentRows = async ({ from, to }) => {
       status: r.status || null,
       indentDate: r.createdAt || r.updatedAt || null,
       skuCode: r.skuCode || null,
-      msilCode: r.msilCode || null,
+      msilCode: resolveMsil(msil, r),
       indentQty: r.quantity ?? 0,
       scheduledDate: r.scheduledDate || null,
     };

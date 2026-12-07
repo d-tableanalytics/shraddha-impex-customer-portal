@@ -31,6 +31,8 @@ import User from '../models/User.js';
 import { sendEmail } from './mailer.js';
 import { COMPANY_CC } from './mailRecipients.js';
 import { creatorEmailsForOrder } from './bookingRecipients.js';
+import { openIndentLinesFor } from './bookingJourney.js';
+import { currentMsilCodes, resolveMsil } from './msilResolver.js';
 import { buildDeliveryScheduleMail } from './deliveryScheduleMail.js';
 import { termsFor } from './transactionTerms.js';
 import {
@@ -195,17 +197,49 @@ export async function buildBookingScheduleDoc(orderId, { customer = null, rows =
   // dropped a line the moment it completed would stop reconciling against the
   // purchase order it belongs to.
   const lines = all.filter((r) => r.status !== 'Cancelled');
-  if (!lines.length) return null;
 
-  const first = lines[0];
+  /*
+   * ── THE INDENT RAISED BY THE SAME CONFIRMATION ─────────────────────────────
+   *
+   * A confirmation produces up to two things: the units stock covered, which
+   * become the order rows above, and the units it did not, which become
+   * reservations under the booking's own indent number. The document used to
+   * carry only the first, so a customer whose booking was half short filed a
+   * PDF that silently omitted half of what they had ordered — and a customer
+   * stock covered none of got a document with nothing on it at all.
+   *
+   * Read through `openIndentLinesFor`, the SAME relationship the sales desk and
+   * every booking mail already use (`PI-` for `BO-`, open statuses only), so
+   * the PDF cannot disagree with the screen about what is outstanding.
+   *
+   * THESE UNITS ARE NOT ON THE BOOKING LINES. A partly-covered SKU has its
+   * confirmed quantity on an order row and its shortfall on a reservation, and
+   * the two are different units — so listing both sections is a split, never a
+   * duplicate. (`openIndentLinesFor` reads the LIVE reservation balance rather
+   * than the row's frozen `pendingQty`, which is what keeps that true after
+   * stock arrives and auto-books part of the indent.)
+   */
+  const indent = await openIndentLinesFor(orderId, { rows: all });
+  const indentOpen = indent.lines || [];
+
+  // Nothing booked AND nothing indented: there is no schedule to send. A
+  // booking with only an indent still has one — that was the gap.
+  if (!lines.length && !indentOpen.length) return null;
+
+  const first = lines[0] || null;
+  const ownerId = first?.user || indent.customerId || null;
   const owner = customer
-    || (first.user
-      ? await User.findById(first.user)
+    || (ownerId
+      ? await User.findById(ownerId)
         .select('user company customerName email customerCategory showMsilCode bookingCcEmails preferences')
         .lean()
       : null);
 
-  const terms = termsFor({ orderId, poNumber: first.poNumber });
+  // Current MSIL codes for the booked lines. The indent lines already carry
+  // theirs resolved — openIndentLinesFor does it. See utils/msilResolver.js.
+  const msil = await currentMsilCodes(lines);
+
+  const terms = termsFor({ orderId, poNumber: first?.poNumber });
 
   const docLines = lines.map((row, i) => {
     const qty = row.confirmedQty ?? row.requestedQty ?? 0;
@@ -216,7 +250,15 @@ export async function buildBookingScheduleDoc(orderId, { customer = null, rows =
       // reading 1, 2, 4 invites a question about a row that was never theirs.
       sr: i + 1,
       poNumber: terms.isPo ? row.poNumber : orderId,
-      msilCode: row.msilCode || '',
+      /*
+       * The code the Inventory Master holds NOW, not the one stamped on the row
+       * at booking time. This document is generated fresh each time it is sent,
+       * and the Maruti part number is the field the customer reconciles their
+       * own paperwork by — quoting a code the master has since changed is the
+       * one error that makes them doubt the rest of the sheet. Documents
+       * already sent are untouched; they are bytes that have left.
+       */
+      msilCode: resolveMsil(msil, row) || '',
       skuCode: row.skuCode,
       qty,
       // THE QUANTITY THIS PO COMMITS, not a running total of what has left the
@@ -257,6 +299,28 @@ export async function buildBookingScheduleDoc(orderId, { customer = null, rows =
     };
   });
 
+  /**
+   * The indent section's own lines, in the same neutral shape.
+   *
+   * NO DISPATCH COLUMNS. An indented unit has no stock behind it, so there is
+   * nothing to dispatch and no date to dispatch it on; printing an empty Qty
+   * Dispatch against it would read as an omission rather than as "not yet
+   * ordered from the supplier". What it carries instead is the EXPECTED
+   * AVAILABILITY DATE the desk has set (`scheduledDate` on the reservation,
+   * which is the field Indent History edits) — the honest answer to the only
+   * question the customer is asking about these lines.
+   */
+  const indentDocLines = indentOpen.map((l, i) => ({
+    sr: i + 1,
+    reference: l.reservationId || indent.indentNumber || '',
+    msilCode: l.msilCode || '',
+    skuCode: l.skuCode,
+    productName: l.productName || '',
+    qty: Number(l.quantity) || 0,
+    status: l.status || 'Pending',
+    expectedOn: l.supplyDate || null,
+  }));
+
   const dated = docLines.map((l) => l.scheduledDate).filter(Boolean).map((d) => new Date(d));
 
   return {
@@ -264,7 +328,7 @@ export async function buildBookingScheduleDoc(orderId, { customer = null, rows =
     orderId,
     reference: terms.reference,
     referenceLabel: terms.referenceLabel,
-    poDate: first.poDate || first.poGeneratedAt || null,
+    poDate: first?.poDate || first?.poGeneratedAt || null,
     /**
      * THE BOOKING-LEVEL DELIVERY SCHEDULE DATE, which is what the PO screen
      * collects and the mail headline quotes.
@@ -278,17 +342,44 @@ export async function buildBookingScheduleDoc(orderId, { customer = null, rows =
      */
     deliveryScheduleDate: dated.length ? new Date(Math.min(...dated)) : null,
     customer: {
-      name: owner?.customerName || owner?.company || owner?.user || first.company || 'Customer',
-      email: owner?.email || first.emailId || null,
+      /*
+       * CUSTOMER NAME AND COMPANY NAME ARE SEPARATE FACTS, and this document
+       * now carries both rather than collapsing them into one line. They are
+       * different on most accounts — "Sharma Traders" trading as part of a
+       * group — and the old fallback chain printed whichever happened to be
+       * filled in, so two documents for the same customer could be headed
+       * differently depending on which field an admin had got to.
+       *
+       * `name` keeps the fallback chain so a LEGACY account with no
+       * `customerName` still prints something; `company` is reported on its own
+       * and left null when there is none, so the renderers can omit the row
+       * rather than print an empty heading.
+       */
+      name: owner?.customerName || owner?.company || owner?.user || first?.company || 'Customer',
+      company: owner?.company || first?.company || null,
+      contact: owner?.user || null,
+      email: owner?.email || first?.emailId || null,
       customerCategory: owner?.customerCategory || null,
     },
     showMsilCode: showsMsilCode(owner),
     skuLabel: skuLabelFor(lines),
     generatedAt: new Date(),
     lines: docLines,
+    /** The pending indent raised by the same confirmation. May be empty. */
+    indentNumber: indent.indentNumber || null,
+    indentLines: indentDocLines,
     totals: {
       qty: docLines.reduce((n, l) => n + l.qty, 0),
       dispatched: docLines.reduce((n, l) => n + l.qtyDispatched, 0),
+      /**
+       * Reported SEPARATELY from `qty`, never folded into it.
+       *
+       * `qty` is the quantity the booking commits and is what the PO totals
+       * against; adding units nobody has stock for would make the document's
+       * own total disagree with the purchase order it is filed beside. The
+       * indent section totals itself.
+       */
+      indentQty: indentDocLines.reduce((n, l) => n + l.qty, 0),
     },
   };
 }

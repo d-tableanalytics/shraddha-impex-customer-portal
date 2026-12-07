@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useProductStore } from "./productStore";
+import { registerSessionReset } from "./sessionReset";
 
 const initialSummary = {
   totalRows: 0,
@@ -118,3 +119,18 @@ export const useBulkImportStore = create((set) => ({
     }),
   reset: () => set({ file: null, rows: [], summary: initialSummary }),
 }));
+
+/*
+ * A PARSED SHEET MUST NOT OUTLIVE THE ACCOUNT THAT LOADED IT.
+ *
+ * This store keeps the uploaded file and its validated rows in memory, so a
+ * second person signing in on the same tab inherited the first person's sheet —
+ * every SKU and quantity on it — sitting ready to book. That is the exact
+ * failure sessionReset.js exists for, and this was the one data-keeping store
+ * that had never registered.
+ *
+ * It matters more now that a sheet can be validated FOR a chosen customer:
+ * the rows carry that customer's brand, MSIL and MOQ verdicts, so a leftover
+ * sheet is not merely stale, it is validated against the wrong account.
+ */
+registerSessionReset(() => useBulkImportStore.getState().reset());

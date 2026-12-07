@@ -62,6 +62,7 @@ import Order from '../../models/Order.js';
 import Reservation from '../../models/Reservation.js';
 import User from '../../models/User.js';
 import { shapeBooking } from './booking.shape.js';
+import { currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 
 /** The status a standalone booking reports. Not a stored `Order.status`. */
 export const STANDALONE_STATUS = 'Pending Indent';
@@ -139,7 +140,7 @@ export const standaloneReservationsByBooking = async ({ match = null, orderIds =
  * indent. `bookedQty` is what the customer asked for, which is the same number
  * — it is the Requested Quantity column.
  */
-const rowsFor = (orderId, reservations, { customer, creator }) => {
+const rowsFor = (orderId, reservations, { customer, creator, msilCodes = null }) => {
   const first = reservations[0];
   const date = first.confirmedAt || first.reservationDate || first.createdAt || null;
   const poNumber = realPo(first.poNumber);
@@ -163,7 +164,8 @@ const rowsFor = (orderId, reservations, { customer, creator }) => {
     date,
     createdAt: r.createdAt || date,
     skuCode: r.skuCode,
-    msilCode: r.msilCode || null,
+    // The Inventory Master's current code, not the snapshot on the reservation.
+    msilCode: resolveMsil(msilCodes, r),
     category: null,
     // Nothing was fulfilled: the whole quantity is the open indent.
     requestedQty: 0,
@@ -224,6 +226,16 @@ export const shapeStandaloneBookings = async (byBooking, { includePricing = fals
   ).lean();
   const byId = new Map(users.map((u) => [String(u._id), u]));
 
+  /*
+   * Current MSIL codes for every reservation on the page, in one query.
+   *
+   * These rows are built from reservations, whose `msilCode` is a snapshot
+   * taken at confirmation. Resolved by `productId` — the stable identity — so
+   * the desk reads the code the Inventory Master holds now. One query for the
+   * whole page, like the user lookup above. See utils/msilResolver.js.
+   */
+  const msilCodes = await currentMsilCodes([...byBooking.values()].flat());
+
   const out = [];
   for (const [orderId, reservations] of byBooking) {
     const first = reservations[0];
@@ -232,7 +244,7 @@ export const shapeStandaloneBookings = async (byBooking, { includePricing = fals
     // Only when somebody OTHER than the customer placed it.
     const creator = reserver && String(reserver._id) !== String(first.customerId) ? reserver : null;
 
-    const rows = rowsFor(orderId, reservations, { customer, creator });
+    const rows = rowsFor(orderId, reservations, { customer, creator, msilCodes });
     const indentBySku = new Map();
     for (const r of reservations) {
       indentBySku.set(r.skuCode, (indentBySku.get(r.skuCode) || 0) + (r.quantity || 0));

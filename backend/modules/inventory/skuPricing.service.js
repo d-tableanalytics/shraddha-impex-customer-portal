@@ -1,6 +1,7 @@
 import { Product } from '../../models/Product.js';
 import { PRICE_TYPES, PRICE_TYPE_KEYS, asPrice, parsePriceInput } from '../../config/pricing.js';
 import AuditLog from '../../models/AuditLog.js';
+import SkuPriceChange from '../../models/SkuPriceChange.js';
 import { runInTransaction } from '../../utils/transaction.js';
 
 /**
@@ -45,6 +46,40 @@ const auditInTransaction = (session, actor, action, remarks, req, meta) => Audit
   }],
   session ? { session } : {},
 );
+
+/**
+ * The price HISTORY rows — one per tier changed, written in the same
+ * transaction as the price itself.
+ *
+ * This is the only record in the system that holds the amounts. The audit entry
+ * beside it names the tiers and not the figures, on purpose: that collection is
+ * read by the Employee Portal's HRMS audit screen, by roles holding no pricing
+ * permission (see models/SkuPriceChange.js). The two writes are separate
+ * because their readers are.
+ *
+ * Inside the transaction, and NOT swallowed, for the same reason the audit
+ * write is not: a price whose previous value went unrecorded cannot be
+ * recovered afterwards, so a failed history write has to roll the price back
+ * rather than leave a figure nobody can account for.
+ *
+ * The actor's name and role are SNAPSHOT, not referenced — see the model.
+ */
+const recordPriceHistory = (session, { changes, skuCode, brand, actor, source, jobId = null }) => {
+  const rows = Object.entries(changes).map(([tier, { from, to }]) => ({
+    skuCode,
+    brand,
+    tier,
+    previousPrice: from,
+    newPrice: to,
+    user: actor?._id || null,
+    userName: actor?.name || null,
+    userRole: actor?.role || null,
+    source,
+    jobId,
+  }));
+  if (rows.length === 0) return Promise.resolve([]);
+  return SkuPriceChange.create(rows, session ? { session, ordered: true } : { ordered: true });
+};
 
 const fail = (message, status = 400, code = 'PRICING_ERROR') => {
   const err = new Error(message);
@@ -157,6 +192,9 @@ export const updateSkuPricing = async ({ skuCode, brand, prices, actor, req }) =
       `Prices updated for ${brand} ${skuCode}: ${describeChanges(changes)}.`, req,
       { skuCode, brand, tiers: tiersOf(changes), source: 'inventory-master' },
     );
+    await recordPriceHistory(session, {
+      changes, skuCode, brand, actor, source: 'inventory-master',
+    });
   }, { label: 'sku-pricing' });
 
   return {
@@ -243,6 +281,19 @@ export const processSkuPricing = async ({ rows, job, actor, req }) => {
             changes: changed.map((c) => ({ skuCode: c.skuCode, brand: c.brand, tiers: tiersOf(c.changes) })),
           },
         );
+        // Same chunk, same transaction: every row the bulkWrite changed gets
+        // its before/after on file, or the chunk is rolled back and none of
+        // them changed at all.
+        for (const c of changed) {
+          await recordPriceHistory(session, {
+            changes: c.changes,
+            skuCode: c.skuCode,
+            brand: c.brand,
+            actor,
+            source: 'sku-pricing-import',
+            jobId: job.jobId,
+          });
+        }
       }, { label: `sku-pricing ${job.jobId}` });
       for (const o of ops) successes.push({ rowNumber: o.rowNumber, result: { updated: o.updated, unchanged: false } });
     } catch (error) {

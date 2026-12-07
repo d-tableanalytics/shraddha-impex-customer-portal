@@ -33,14 +33,40 @@ export const boxKey = (skuCode, brand) => `${skuCode}::${brand}`;
  * Keyed by SKU *and* brand: the same SKU code can exist under more than one
  * brand, and they are separate products with separate boxes.
  */
-export const currentBoxNumbers = async (rows) => {
-  const skus = [...new Set(rows.map((r) => r.skuCode).filter(Boolean))];
-  if (skus.length === 0) return new Map();
+export const currentBoxNumbers = async (rows) =>
+  (await currentProductFacts(rows)).boxNumbers;
+
+/**
+ * Box number AND MSIL code for a set of order rows, in ONE query.
+ *
+ * Both are SNAPSHOTS on the Order row and both are edited in the Inventory
+ * Master, so both are stale in exactly the same way and both are resolved in
+ * exactly the same way — see the note above for the box number, and
+ * utils/msilResolver.js for why the MSIL code must be resolved too.
+ *
+ * They share a query because they share a document. The backend runs in Sydney
+ * and the cluster in Mumbai, so a second round trip for a second field off the
+ * same products is a real cost on a page that shapes fifty bookings; this keeps
+ * the whole page at one lookup, which is what `currentBoxNumbers` already
+ * promised and what shaping must stay inside.
+ *
+ * ABSENT KEY MEANS "could not resolve", for both maps. Neither collapses a
+ * cleared value into a missing one — see msilResolver.js.
+ *
+ * @returns {Promise<{ boxNumbers: Map, msilCodes: Map }>}
+ */
+export const currentProductFacts = async (rows) => {
+  const empty = { boxNumbers: new Map(), msilCodes: new Map() };
+  const skus = [...new Set((rows || []).map((r) => r.skuCode).filter(Boolean))];
+  if (skus.length === 0) return empty;
   const products = await Product.find(
     { skuCode: { $in: skus } },
-    'skuCode brand boxNo',
+    'skuCode brand boxNo msilCode',
   ).lean();
-  return new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.boxNo || null]));
+  return {
+    boxNumbers: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.boxNo || null])),
+    msilCodes: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.msilCode || null])),
+  };
 };
 
 /**
@@ -169,7 +195,12 @@ const bookingTotals = (rows, indentBySku) => {
 export const shapeBooking = (
   rows,
   boxNumbers = new Map(),
-  { includePricing = false, indentBySku = null, value = null, indent = null, moq = null } = {},
+  {
+    includePricing = false, indentBySku = null, value = null, indent = null, moq = null,
+    // Current MSIL codes, from currentProductFacts(). Empty (the default) falls
+    // back to each row's stamped value, which is the pre-existing behaviour.
+    msilCodes = new Map(),
+  } = {},
 ) => {
   const first = rows[0];
   const bookingDate = first.date || first.orderTimestamp || first.createdAt;
@@ -280,7 +311,18 @@ export const shapeBooking = (
     lines: rows.map((r) => ({
       id: r._id,
       skuCode: r.skuCode,
-      msilCode: r.msilCode || null,
+      /*
+       * THE MSIL CODE THE INVENTORY MASTER HOLDS NOW, not the one stamped on
+       * the row when it was booked. An MSIL code is editable and the row's copy
+       * is a snapshot; the desk and the customer reconcile against the CURRENT
+       * code. Same has()-not-?? rule as boxNo above: an absent key means the
+       * product could not be resolved, a null value means it has no code.
+       * See utils/msilResolver.js.
+       */
+      msilCode: (() => {
+        const key = boxKey(r.skuCode, r.brand);
+        return msilCodes.has(key) ? msilCodes.get(key) : (r.msilCode || null);
+      })(),
       // Live mapping while the PO is still pending, the stamped snapshot once
       // it is raised — see currentBoxNumbers().
       //
@@ -385,4 +427,4 @@ export const shapeBooking = (
   };
 };
 
-export default { boxKey, currentBoxNumbers, shapeBooking, pricingSummary };
+export default { boxKey, currentBoxNumbers, currentProductFacts, shapeBooking, pricingSummary };

@@ -60,6 +60,11 @@ export const ACTIVITY_LABELS = Object.freeze({
   ADJUSTMENT: 'Adjustment',
   STOCK_COUNT: 'Stock Count',
   REVERSAL: 'Reversal',
+  // Not a stock event at all — the price schedule on the product master. It
+  // earns a place on this screen because "why is this SKU being quoted at a
+  // different rate than last month" is a question about the item's history,
+  // and this is the screen that answers those.
+  PRICE_UPDATE: 'Price Update',
 });
 
 /**
@@ -114,6 +119,10 @@ export const ACTIVITY_TYPES = Object.freeze([
   { type: 'STATUS_CHANGED', label: 'Status Changed', source: 'booking', movementType: null },
   { type: 'AUDIT_EVENT', label: 'Recorded Action', source: 'audit', movementType: null },
   { type: 'OVERSOLD_EXCEPTION', label: 'Oversold Exception', source: 'exception', movementType: null },
+  // Offered as a filter only to a reader who may see prices — the controller
+  // drops it from the list otherwise, so nobody is given an option that can
+  // only ever come back empty.
+  { type: 'PRICE_UPDATED', label: ACTIVITY_LABELS.PRICE_UPDATE, source: 'pricing', movementType: null, pricing: true },
 ]);
 
 /**
@@ -455,11 +464,18 @@ const detailsOf = ({
   requestedQty = null, confirmedQty = null, pendingQty = null,
   bookingId = null, indentNumber = null, poNumber = null, reservationId = null,
   statusFrom = null, statusTo = null, sourceModule = null,
+  // Price changes only. Carried in the same shape as everything else so the
+  // screens render them without knowing which source a row came from; null on
+  // every other kind of row, which is how the detail panel knows to omit them.
+  // `previousPrice`/`updatedPrice` are INR per piece, and null means NO PRICE
+  // ON FILE — never zero (see config/pricing.js).
+  priceTier = null, previousPrice = null, updatedPrice = null,
 } = {}) => ({
   customer, company, actorRole, placedBy,
   requestedQty, confirmedQty, pendingQty,
   bookingId, indentNumber, poNumber, reservationId,
   statusFrom, statusTo, sourceModule,
+  priceTier, previousPrice, updatedPrice,
 });
 
 /** Who a booking was FOR, and who actually keyed it in. */
@@ -1000,6 +1016,123 @@ const oversoldEvents = async ({ skuCode, from, to, take, activityType }) => {
     total,
   };
 };
+
+/**
+ * Price-schedule changes, from models/SkuPriceChange.js.
+ *
+ * THE ONE SOURCE ON THIS SCREEN THAT IS NOT DERIVED, and the model file says
+ * why at length: `Product.prices` is overwritten in place, so the previous
+ * figure stops existing the instant a price changes. There is nothing to
+ * reconstruct it from. A stored row is the only way to answer "what was it
+ * before", which is half of what the brief asked this log to record.
+ *
+ * GATED, AND GATED HERE RATHER THAN ON THE SCREEN. The Activity Log's routes
+ * are behind VIEW_STOCK_LEDGER, which the warehouse holds and which says
+ * nothing about prices — §20 is explicit that the warehouse must not see them.
+ * So the caller passes `canSeePricing` (view_pricing or manage_pricing) and
+ * without it this source contributes nothing: no rows, and nothing added to
+ * the total. Filtering in the renderer instead would have put the amounts in
+ * the JSON of every reader who opened the page.
+ *
+ * Unlike the audit and exception sources, this one answers the CROSS-SKU feed
+ * too: a price row carries its own skuCode and brand, so it can be brand-fenced
+ * directly instead of being attributed from prose.
+ */
+const pricingEvents = async ({
+  skuCode, brands, from, to, take, activityType, canSeePricing,
+}) => {
+  if (!canSeePricing) return { records: [], total: 0 };
+  if (activityType && activityType !== 'PRICE_UPDATED') return { records: [], total: 0 };
+
+  const [{ default: SkuPriceChange }, { labelForPriceType, formatRupees }] = await Promise.all([
+    import('../../models/SkuPriceChange.js'),
+    import('../../config/pricing.js'),
+  ]);
+
+  const filter = {};
+  if (skuCode) filter.skuCode = skuCode;
+  // The brand fence is the same one every other source gets. A row names its
+  // own brand, so there is no product lookup to do.
+  if (Array.isArray(brands) && brands.length) filter.brand = { $in: brands };
+  if (from || to) {
+    filter.createdAt = {};
+    if (from) filter.createdAt.$gte = from;
+    if (to) filter.createdAt.$lte = to;
+  }
+
+  const [rows, total] = await Promise.all([
+    SkuPriceChange.find(filter).sort({ createdAt: -1, _id: -1 }).limit(Math.max(take, 1)).lean(),
+    SkuPriceChange.countDocuments(filter),
+  ]);
+
+  /**
+   * The sentence, written here so the Stock Ledger and the Activity Log say the
+   * same thing — the same rule every other source on this screen follows.
+   *
+   * ADDED / REMOVED / CHANGED are three different events and are worded as
+   * three, because null is not zero: a tier going from no price to ₹250 is a
+   * price being put on file, and one going the other way is the picklist being
+   * told to stop quoting this line. Rendering either as "₹0.00 → ₹250.00"
+   * would invent a figure that was never on file.
+   */
+  const describe = (c) => {
+    const tier = labelForPriceType(c.tier) || c.tier;
+    const before = formatRupees(c.previousPrice);
+    const after = formatRupees(c.newPrice);
+    if (c.previousPrice === null && after) return `${tier} price set to ${after} (none on file before)`;
+    if (c.newPrice === null && before) return `${tier} price removed (was ${before})`;
+    return `${tier} price ${before ?? 'no price'} → ${after ?? 'no price'}`;
+  };
+
+  return {
+    records: rows.map((c) => ({
+      id: `PRC-${c._id}`,
+      source: 'pricing',
+      activityType: 'PRICE_UPDATED',
+      movementType: null,
+      label: ACTIVITY_LABELS.PRICE_UPDATE,
+      // Nothing moved and nothing was allocated. `none` is the honest answer
+      // and keeps the sign rule intact — see utils/stockActivity.js.
+      direction: DIRECTIONS.NONE,
+      description: describe(c),
+      action: 'Price updated',
+      skuCode: c.skuCode,
+      productName: null,
+      brand: c.brand,
+      locationCode: null,
+      // A price is not a quantity. Leaving this null is what makes the screen
+      // print an em dash rather than a number in the Quantity column.
+      quantity: null,
+      affectsStock: false,
+      balanceKind: null,
+      previousStock: null,
+      updatedStock: null,
+      referenceType: 'system',
+      referenceLabel: c.jobId ? 'Import' : 'Pricing',
+      referenceNumber: c.jobId || null,
+      batchId: null,
+      at: c.createdAt,
+      postedAt: c.createdAt,
+      backdated: false,
+      // The snapshot taken when the price was changed, not a populate: a
+      // renamed or archived user must not turn an attributed change anonymous.
+      actor: { name: c.userName || 'System', type: c.user ? 'user' : 'system' },
+      reasonCode: null,
+      remarks: null,
+      status: null,
+      trigger: c.source === 'sku-pricing-import' ? 'import' : 'manual',
+      derivedFrom: 'price-history',
+      details: detailsOf({
+        actorRole: c.userRole || null,
+        priceTier: labelForPriceType(c.tier) || c.tier,
+        previousPrice: c.previousPrice,
+        updatedPrice: c.newPrice,
+        sourceModule: c.source === 'sku-pricing-import' ? 'SKU Pricing import' : 'Inventory Master',
+      }),
+    })),
+    total,
+  };
+};
 /**
  * The feed's order: newest first, and TOTAL.
  *
@@ -1063,6 +1196,15 @@ export const getActivity = async ({
   skuCode = null, brands, activityType = null, from = null, to = null,
   reference = null, customerId = null, userId = null,
   page = 1, limit = 20,
+  /**
+   * May this reader see price amounts? Default FALSE.
+   *
+   * Closed by default on purpose. Every call site has to say yes explicitly,
+   * so a new caller added later leaks nothing by forgetting to pass it — which
+   * is the failure mode that matters, prices being commercially sensitive and
+   * this screen being open to the warehouse.
+   */
+  canSeePricing = false,
 } = {}) => {
   if (!Array.isArray(brands) || brands.length === 0) {
     return { records: [], total: 0, page: 1, pages: 1, limit };
@@ -1183,10 +1325,11 @@ export const getActivity = async ({
     }
   }
 
-  // ── Audit + exception sides ──
-  const [audit, oversold] = await Promise.all([
+  // ── Audit + exception + pricing sides ──
+  const [audit, oversold, pricing] = await Promise.all([
     auditEvents({ skuCode, from, to, take, activityType }),
     oversoldEvents({ skuCode, from, to, take, activityType }),
+    pricingEvents({ skuCode, brands, from, to, take, activityType, canSeePricing }),
   ]);
 
   // ── Booking side ──
@@ -1231,11 +1374,12 @@ export const getActivity = async ({
   // would be a row the count had already included.
 
   const merged = [...ledgerRecords, ...indentRecords, ...booking.records,
-    ...audit.records, ...oversold.records]
+    ...audit.records, ...oversold.records, ...pricing.records]
     .sort(byNewestFirst)
     .slice(skip, skip + limit);
 
-  const total = movementTotal + reservationTotal + booking.total + audit.total + oversold.total;
+  const total = movementTotal + reservationTotal + booking.total
+    + audit.total + oversold.total + pricing.total;
   return { records: merged, total, page, pages: Math.ceil(total / limit) || 1, limit };
 };
 

@@ -3,6 +3,24 @@ import { allowedBrands, canAccessBrand } from '../../utils/brandAccess.js';
 import { Product } from '../../models/Product.js';
 import StockBalance from '../../models/StockBalance.js';
 import { getActivity, getStockSummary, ACTIVITY_TYPES } from './activity.service.js';
+import { hasPermission } from '../../middlewares/rbac.js';
+import { PERMISSIONS } from '../../config/permissions.js';
+
+/**
+ * May this reader see price amounts on the Activity Log?
+ *
+ * These routes are behind VIEW_STOCK_LEDGER, which is NOT a pricing grant —
+ * the warehouse holds it, and §20 says the warehouse must not see prices. So
+ * the price source is admitted on its own permission, checked per request and
+ * passed down into the service, where it decides whether those rows exist at
+ * all rather than whether they are rendered.
+ *
+ * VIEW_PRICING is enough. Reading what a price was changed from and to is
+ * reading the schedule; MANAGE_PRICING is for rewriting it, and every holder
+ * of that also needs the read.
+ */
+const mayReadPricing = (user) => hasPermission(user, PERMISSIONS.VIEW_PRICING)
+  || hasPermission(user, PERMISSIONS.MANAGE_PRICING);
 
 /**
  * SKU Activity Log — read endpoints.
@@ -125,6 +143,7 @@ export const listActivity = async (req, res, next) => {
       ...query,
       skuCode: asString(req.query.skuCode) || null,
       brands: brand ? [brand] : brands,
+      canSeePricing: mayReadPricing(req.user),
     });
 
     res.status(200).json({
@@ -161,7 +180,9 @@ export const getSkuActivity = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'SKU not found' });
     }
 
-    const result = await getActivity({ ...query, skuCode, brands });
+    const result = await getActivity({
+      ...query, skuCode, brands, canSeePricing: mayReadPricing(req.user),
+    });
 
     res.status(200).json({
       success: true,
@@ -259,10 +280,21 @@ export const listActivitySkus = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-/** GET /api/v1/inventory/activity/types — the filter list. */
+/**
+ * GET /api/v1/inventory/activity/types — the filter list.
+ *
+ * Price Update is dropped for a reader who may not see prices. Leaving it in
+ * would offer a filter that can only ever return an empty page, which reads as
+ * a broken screen rather than as a permission they do not hold.
+ */
 export const listActivityTypes = async (req, res, next) => {
   try {
-    res.status(200).json({ success: true, data: ACTIVITY_TYPES });
+    const canPrice = mayReadPricing(req.user);
+    const types = ACTIVITY_TYPES
+      .filter((t) => canPrice || !t.pricing)
+      // `pricing` is a server-side gate flag, not something a screen needs.
+      .map(({ pricing, ...t }) => t);
+    res.status(200).json({ success: true, data: types });
   } catch (error) { next(error); }
 };
 
@@ -296,6 +328,9 @@ export const exportSkuActivity = async (req, res, next) => {
       brands: allowedBrands(req.user),
       page: 1,
       limit: EXPORT_LIMIT,
+      // Same gate as the screen. An export that carried rows the page refuses
+      // to show would be the way around the permission.
+      canSeePricing: mayReadPricing(req.user),
     });
 
     const ExcelJS = (await import("exceljs")).default;
@@ -333,6 +368,9 @@ export const exportSkuActivity = async (req, res, next) => {
       { header: "PO", key: "poNumber", width: 18 },
       { header: "Reference", key: "referenceNumber", width: 20 },
       { header: "Status", key: "status", width: 18 },
+      { header: "Price Tier", key: "priceTier", width: 18 },
+      { header: "Previous Price", key: "previousPrice", width: 14 },
+      { header: "Updated Price", key: "updatedPrice", width: 14 },
       { header: "Source Module", key: "sourceModule", width: 24 },
       { header: "Reason", key: "reasonCode", width: 16 },
       { header: "Remarks", key: "remarks", width: 44 },
@@ -358,6 +396,12 @@ export const exportSkuActivity = async (req, res, next) => {
         actor: r.actor?.name || "", actorRole: d.actorRole || "", trigger: r.trigger || "",
         bookingId: d.bookingId || "", indentNumber: d.indentNumber || "", poNumber: d.poNumber || "",
         referenceNumber: r.referenceNumber || "", status: r.status || "",
+        priceTier: d.priceTier || "",
+        // "" for a row that is not a price change; "" ALSO for a tier that had
+        // no price on file, because null is not zero and a 0 in a money column
+        // reads as a free line (see config/pricing.js).
+        previousPrice: d.previousPrice ?? "",
+        updatedPrice: d.updatedPrice ?? "",
         sourceModule: d.sourceModule || "", reasonCode: r.reasonCode || "",
         remarks: r.remarks || "", id: r.id,
       });

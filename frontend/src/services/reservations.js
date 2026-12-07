@@ -2,8 +2,9 @@ import { api } from "./api";
 
 /**
  * `customerId` on the calls below is the customer a Sales Person or Admin is
- * booking FOR from Create Booking. Omitted (every customer's own call), the
- * server books for the signed-in account exactly as it always has.
+ * booking FOR — from Create Booking, and now from Bulk Upload too. Omitted
+ * (every customer's own call), the server books for the signed-in account
+ * exactly as it always has.
  */
 const forCustomer = (customerId) => (customerId ? { customerId } : {});
 
@@ -72,14 +73,35 @@ export const reservationsApi = {
    * Returns the same payload as confirm(): orderId, indentId, outcome, summary
    * and totals.
    *
-   * @param {Array} items [{ productId, quantity }]
+   * @param {Array}  items [{ productId, quantity }]
+   * @param {string} [opts.customerId] book this sheet onto a customer's
+   *        account. The signed-in user stays the CREATOR either way — the
+   *        server stamps `createdBy*` from the token, never from the body.
    */
-  directBooking: async (items, { poNumber, deliveryLocation, remarks } = {}) => {
+  directBooking: async (items, { poNumber, deliveryLocation, remarks, customerId } = {}) => {
     const response = await api.post('/reservations/direct-booking', {
       items,
       poNumber,
       deliveryLocation,
       remarks,
+      ...forCustomer(customerId),
+    });
+    return response.data.data;
+  },
+
+  /**
+   * Validate an uploaded sheet before it is booked.
+   *
+   * `customerId` matters here as much as it does on the booking itself: brand
+   * access, whether MSIL codes apply, and the MOQ are all properties of the
+   * account the booking will belong to. Validating under the uploader's rules
+   * previews a sheet that the commit then refuses — see validateBulk on the
+   * server.
+   */
+  validateBulk: async (rows, { customerId } = {}) => {
+    const response = await api.post('/reservations/validate-bulk', {
+      rows,
+      ...forCustomer(customerId),
     });
     return response.data.data;
   },

@@ -192,7 +192,19 @@ export const getReservations = async (req, res, next) => {
     // access was revoked resolves to null.
     const populated = await Promise.all(reservations.map(async r => {
       const { product } = await findProductWithBrand(r.productId, customer);
-      return { ...r.toObject(), productId: product };
+      return {
+        ...r.toObject(),
+        productId: product,
+        /*
+         * The code the Inventory Master holds NOW, not the one stamped on the
+         * reservation when it was created. An MSIL code is editable and this is
+         * an operational list, so it shows the current one — and the product it
+         * is read off was already fetched above, so it costs nothing.
+         * `?? null` rather than `|| row value`: a code an admin has CLEARED
+         * must read as cleared. See utils/msilResolver.js.
+         */
+        msilCode: product?.msilCode ?? null,
+      };
     }));
     // Drop rows the user may no longer see, rather than returning a line with a
     // null product that the UI would render as a blank row.
@@ -298,6 +310,10 @@ export const getPendingReservations = async (req, res, next) => {
       return {
         ...obj,
         productId: product,
+        // The Inventory Master's current code — see getReservations above. Only
+        // when the product resolved; a row whose product is gone keeps its
+        // stamp, since there is nothing better to show.
+        ...(product ? { msilCode: product.msilCode ?? null } : {}),
         // null when this indent stands alone — the client must not invent one.
         bookingId: derived && realBookingIds.has(derived) ? derived : null,
         standalone: !derived || !realBookingIds.has(derived),
@@ -1544,6 +1560,38 @@ export const confirmBooking = (req, res, next) => runConfirmationRequest(req, re
 export const createDirectBooking = (req, res, next) =>
   runConfirmationRequest(req, res, next, { items: req.body?.items });
 
+/**
+ * POST /api/v1/reservations/validate-bulk
+ *
+ * Body: { rows: [...], customerId? }
+ *
+ * ---------------------------------------------------------------------------
+ * `customerId` — VALIDATING A SHEET THE DESK IS UPLOADING FOR A CUSTOMER
+ * ---------------------------------------------------------------------------
+ *
+ * Bulk Upload can now be used on a customer's behalf, exactly as Create Booking
+ * already could. Every rule this function applies is a property of the account
+ * the booking will BELONG to, not of the person uploading the file:
+ *
+ *   • which BRANDS may be ordered from     (the customer's brandAccess)
+ *   • whether MSIL codes apply at all      (the customer's category)
+ *   • the MINIMUM ORDER QUANTITY           (the customer's MOQ configuration)
+ *
+ * Validated against the uploader instead, a sheet would be checked under the
+ * wrong rules and then REFUSED AT COMMIT under the right ones — the commit path
+ * (runConfirmBooking) has always resolved the customer and re-checked. A sheet
+ * that previews clean and then fails on the Continue button is the worst
+ * version of this, because the person has no idea which of 400 rows moved.
+ *
+ * Staff are exempt from MOQ (utils/moq.js skips company email addresses), so
+ * the salesperson's own account validating a non-MSIL customer's file was the
+ * exact case that previewed clean and refused at commit.
+ *
+ * Resolved through `resolveBookingCustomer`, the SAME function the booking
+ * itself uses, so what may be validated for a customer and what may be booked
+ * for them cannot drift apart. A customer passing somebody else's id is refused
+ * there, not here.
+ */
 export const validateBulk = async (req, res, next) => {
   try {
     const { rows } = req.body;
@@ -1551,9 +1599,13 @@ export const validateBulk = async (req, res, next) => {
       throw new Error('Rows must be an array.');
     }
 
+    // Who the sheet is for. `req.user` when no customer was chosen, which is
+    // every customer's own upload and the desk uploading onto its own account.
+    const { customer } = await resolveBookingCustomer(req, req.body?.customerId);
+
     const validatedRows = [];
 
-    const msilApplies = msilAppliesTo(req.user);
+    const msilApplies = msilAppliesTo(customer);
 
     // Prefetch every referenced SKU / MSIL code with one $in query per brand
     // collection, so validation stays fast for large uploads.
@@ -1566,7 +1618,7 @@ export const validateBulk = async (req, res, next) => {
     // Only the user's permitted brands are searched, so a bulk upload cannot
     // smuggle in a SKU from a brand they have no access to — such a row simply
     // reports as an unknown SKU.
-    for (const [Model] of allowedBrandModels(req.user)) {
+    for (const [Model] of allowedBrandModels(customer)) {
       if (skuList.length) {
         const found = await Model.find({ skuCode: { $in: skuList } });
         for (const p of found) if (!bySku.has(p.skuCode)) bySku.set(p.skuCode, p);
@@ -1646,7 +1698,7 @@ export const validateBulk = async (req, res, next) => {
       // disagreed with the individual booking screen about who MOQ applies to
       // is how an MSIL customer's file came back full of MOQ errors.
       if (Number.isInteger(quantity)) {
-        const moqMessage = moqError(req.user, product, quantity);
+        const moqMessage = moqError(customer, product, quantity);
         if (moqMessage) errors.push(moqMessage);
       }
 

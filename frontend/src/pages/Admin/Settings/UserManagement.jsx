@@ -22,12 +22,52 @@ import { BrandAccessCheckboxes, BrandAccessBadges, allBrandsTicked } from '../..
 import { ModuleInfoButton } from "../../../components/common/ModuleInfoButton";
 
 /**
- * Customer master details.
+ * ── CUSTOMER NAME AND COMPANY NAME ARE TWO FIELDS ───────────────────────────
  *
- * Mirrors CUSTOMER_MASTER_FIELDS in backend/modules/users/user.controller.js.
+ * `customerName` is the account's own name — the legal or trading name of the
+ * entity we invoice. `company` is the company it trades under. They are
+ * routinely different ("Sharma Traders", trading under "Sharma Group"), and
+ * both are maintained independently: editing one never touches the other, and
+ * neither is derived from the other.
+ *
+ * They are rendered SIDE BY SIDE, at the top of the customer block, because
+ * that is the only arrangement in which it is obvious they are different
+ * questions. Before this, `customerName` sat sixth in the master grid while
+ * `company` sat in the generic pair at the top of the form, several sections
+ * apart — so an admin filling the form in order met "Company" first, typed the
+ * customer's name into it, and met "Customer Name" much later with the obvious
+ * answer already used up. That is what made the two look like one field.
+ *
+ * COMPANY IS NOT REQUIRED. Plenty of accounts are a sole trader with no
+ * separate company, and every account created before this field was asked for
+ * has none; requiring it would block editing all of them. `customerName` is
+ * required on a NEW customer, as it has always been — see
+ * CUSTOMER_MASTER_FIELDS in backend/modules/users/user.controller.js, which is
+ * what actually enforces it.
+ */
+const CUSTOMER_IDENTITY_FIELDS = [
+  {
+    key: 'customerName',
+    label: 'Customer Name',
+    placeholder: 'Legal / trading name of the customer',
+    required: true,
+  },
+  {
+    key: 'company',
+    label: 'Company Name',
+    placeholder: 'Company they trade under — leave blank if none',
+    required: false,
+  },
+];
+
+/**
+ * The rest of the customer master details.
+ *
+ * Mirrors CUSTOMER_MASTER_FIELDS in backend/modules/users/user.controller.js,
+ * less `customerName`, which is rendered above with the company it must not be
+ * confused with. The backend list is unchanged and still requires it.
  */
 const CUSTOMER_MASTER_FIELDS = [
-  { key: 'customerName', label: 'Customer Name', placeholder: 'Legal / trading name' },
   { key: 'phone', label: 'Phone Number', placeholder: '+91 98765 43210' },
   { key: 'location', label: 'Location', placeholder: 'City / area' },
   { key: 'shopNumber', label: 'Shop Number', placeholder: 'Shop / unit no.' },
@@ -642,8 +682,15 @@ export const UserManagement = ({ audience = 'internal' }) => {
     // since MSIL is a customer category and not a staff role — and the server
     // refuses the create without them. Checked here so the answer names the
     // missing fields while the form is still open, rather than after a 400.
+    //
+    // The identity pair is folded in on its `required` flag: Customer Name is
+    // one of the six the server demands, Company Name deliberately is not.
     if (isCustomerLevel(form.accessLevel)) {
-      const missing = CUSTOMER_MASTER_FIELDS.filter((f) => !String(form[f.key] || '').trim());
+      const required = [
+        ...CUSTOMER_IDENTITY_FIELDS.filter((f) => f.required),
+        ...CUSTOMER_MASTER_FIELDS,
+      ];
+      const missing = required.filter((f) => !String(form[f.key] || '').trim());
       if (missing.length) {
         toast.error(`Required: ${missing.map((f) => f.label).join(', ')}`);
         return;
@@ -851,6 +898,20 @@ export const UserManagement = ({ audience = 'internal' }) => {
                      */
                     const contactLine =
                       isCustomerAudience && u.user && u.user !== displayName ? u.user : null;
+                    /*
+                     * The company, shown on its own line and only when it is
+                     * not already the headline.
+                     *
+                     * The list showed one name per row, so on an account where
+                     * the customer and the company differ — most of them — the
+                     * company was invisible on the screen that collects it, and
+                     * an admin checking which of two similarly named accounts
+                     * they were looking at had to open the edit form to find
+                     * out. Legacy accounts with no company simply have no line,
+                     * rather than an empty one.
+                     */
+                    const companyLine =
+                      isCustomerAudience && u.company && u.company !== displayName ? u.company : null;
                     // A customer category belongs to CUSTOMERS. Testing against
                     // Admin alone meant every staff role — Sales, Inventory
                     // Manager, Warehouse, Management — was offered an
@@ -867,8 +928,15 @@ export const UserManagement = ({ audience = 'internal' }) => {
                             </div>
                             <div className="flex flex-col min-w-0">
                               <span className="font-bold text-slate-800 truncate">{displayName}</span>
+                              {companyLine && (
+                                <span className="text-xs font-semibold text-slate-600 truncate" title={`Company: ${companyLine}`}>
+                                  {companyLine}
+                                </span>
+                              )}
                               {contactLine && (
-                                <span className="text-xs text-slate-500 truncate">{contactLine}</span>
+                                <span className="text-xs text-slate-500 truncate" title={`Contact: ${contactLine}`}>
+                                  {contactLine}
+                                </span>
                               )}
                               <span className="text-xs text-slate-500 flex items-center gap-1 min-w-0">
                                 <Mail size={12} className="shrink-0" />
@@ -1022,13 +1090,23 @@ export const UserManagement = ({ audience = 'internal' }) => {
       {/* Add User modal */}
       <Modal isOpen={showAdd} onClose={() => setShowAdd(false)} title="Add User">
         <form onSubmit={handleCreate} className="flex flex-col gap-4">
+          {/* `user` is the CONTACT PERSON — the human to ring — and is a
+              different fact again from the customer and the company. Relabelled
+              from the bare "Name", which is what let it be read as either.
+
+              Company Name moves into the customer block below for a customer
+              account, so it sits beside the Customer Name it must not be
+              confused with; a STAFF account has no such block, so it keeps the
+              field here. See CUSTOMER_IDENTITY_FIELDS. */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Name">
-              <input value={form.user} onChange={setField('user')} className={inputCls} placeholder="Contact name" />
+            <Field label="Contact Person">
+              <input value={form.user} onChange={setField('user')} className={inputCls} placeholder="Who to contact at this account" />
             </Field>
-            <Field label="Company">
-              <input value={form.company} onChange={setField('company')} className={inputCls} placeholder="Company name" />
-            </Field>
+            {!isCustomerLevel(form.accessLevel) && (
+              <Field label="Company">
+                <input value={form.company} onChange={setField('company')} className={inputCls} placeholder="Company name" />
+              </Field>
+            )}
           </div>
           <Field label="Email *">
             <input type="email" value={form.email} onChange={setField('email')} className={inputCls} placeholder="customer@example.com" required />
@@ -1115,6 +1193,23 @@ export const UserManagement = ({ audience = 'internal' }) => {
                   these identify the entity we trade with, and appear with the account's bookings.
                 </p>
               </div>
+              {/* THE TWO NAMES, SIDE BY SIDE. See CUSTOMER_IDENTITY_FIELDS
+                  for why they lead this block and why only the first is
+                  required. */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {CUSTOMER_IDENTITY_FIELDS.map((f) => (
+                  <Field key={f.key} label={f.required ? `${f.label} *` : f.label}>
+                    <input
+                      value={form[f.key]}
+                      onChange={setField(f.key)}
+                      className={inputCls}
+                      placeholder={f.placeholder}
+                      required={f.required}
+                    />
+                  </Field>
+                ))}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {CUSTOMER_MASTER_FIELDS.map((f) => (
                   <Field key={f.key} label={`${f.label} *`}>
@@ -1170,13 +1265,17 @@ export const UserManagement = ({ audience = 'internal' }) => {
       <Modal isOpen={!!editUser} onClose={closeEdit} title="Edit User">
         {editForm && (
           <form onSubmit={handleEditSave} className="flex flex-col gap-4">
+            {/* As the Add form: the contact person here, and Company Name
+                beside Customer Name in the customer block below. */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label="Name">
-                <input value={editForm.user} onChange={setEditField('user')} className={inputCls} placeholder="Contact name" />
+              <Field label="Contact Person">
+                <input value={editForm.user} onChange={setEditField('user')} className={inputCls} placeholder="Who to contact at this account" />
               </Field>
-              <Field label="Company">
-                <input value={editForm.company} onChange={setEditField('company')} className={inputCls} placeholder="Company name" />
-              </Field>
+              {!isCustomerLevel(editForm.accessLevel) && (
+                <Field label="Company">
+                  <input value={editForm.company} onChange={setEditField('company')} className={inputCls} placeholder="Company name" />
+                </Field>
+              )}
             </div>
             <Field label="Email *">
               <input type="email" value={editForm.email} onChange={setEditField('email')} className={inputCls} placeholder="customer@example.com" required />
@@ -1238,6 +1337,20 @@ export const UserManagement = ({ audience = 'internal' }) => {
                     Customer master details
                   </h4>
                 </div>
+                {/* The two names, side by side — see the Add form above. */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
+                  {CUSTOMER_IDENTITY_FIELDS.map((f) => (
+                    <Field key={f.key} label={f.label}>
+                      <input
+                        value={editForm[f.key]}
+                        onChange={setEditField(f.key)}
+                        className={inputCls}
+                        placeholder={f.placeholder}
+                      />
+                    </Field>
+                  ))}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
                   {CUSTOMER_MASTER_FIELDS.map((f) => (
                     <Field key={f.key} label={f.label}>

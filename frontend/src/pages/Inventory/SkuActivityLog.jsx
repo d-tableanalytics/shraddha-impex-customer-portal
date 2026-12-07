@@ -15,6 +15,7 @@ import { hasPermission, PERMISSIONS } from "../../utils/permissions";
 import {
   directionStyle, balanceLabel, balanceNote, quantityText, fmtQty, fmtDateTime,
 } from "../../utils/stockActivity";
+import { formatRupees } from "../../constants/pricing";
 
 /**
  * SKU Activity Log.
@@ -185,6 +186,28 @@ const DetailPanel = ({ record }) => {
       ? fmtDateTime(record.postedAt)
       : null;
 
+  /**
+   * A price change's before and after.
+   *
+   * Built apart from the list below because the general rule there — drop a
+   * field that is null — is wrong for these two. On a price row a null IS the
+   * answer: it means no price was on file, which is a different fact from ₹0
+   * and is exactly what the reader needs to see when a tier is first given a
+   * price or has one removed. `priceTier` decides whether the row is a price
+   * change at all, so the pair is only reached when both are meaningful.
+   *
+   * Nothing here needs its own permission check: the server omits price rows
+   * entirely for a reader who may not see them (activity.service.js), so a
+   * `priceTier` in hand is already proof of the grant.
+   */
+  const priceFields = d.priceTier
+    ? [
+      ["Price tier", d.priceTier],
+      ["Previous price", formatRupees(d.previousPrice, { dash: "No price on file" })],
+      ["Updated price", formatRupees(d.updatedPrice, { dash: "Price removed" })],
+    ]
+    : [];
+
   const fields = [
     ["Customer", d.customer],
     ["Company", d.company],
@@ -206,6 +229,10 @@ const DetailPanel = ({ record }) => {
     ["Transaction", record.id],
     ["Batch", record.batchId],
   ].filter(([, v]) => v !== null && v !== undefined && v !== "");
+
+  // Price first: on a price row it is the whole of what happened, and the
+  // generic fields (who, when, which module) are the context around it.
+  fields.unshift(...priceFields);
 
   return (
     <tr className="bg-slate-50/70">

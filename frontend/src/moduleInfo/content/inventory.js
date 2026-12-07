@@ -162,7 +162,7 @@ export default [
       },
       {
         "title": "Update Stock Pricing tab",
-        "detail": "Second tab in the same dialog. Changes the SKU's price tiers only; stock is untouched. Needs 'Manage Pricing' (Admin, Sales, Inventory Manager, Management, Import Team). Sales sees the row button as 'Update pricing'."
+        "detail": "Second tab in the same dialog. Changes the SKU's price tiers only; stock is untouched. Needs 'Manage Pricing' (Admin, Sales, Inventory Manager, Management, Import Team). Sales sees the row button as 'Update pricing'. Each rate it changes is filed on the Activity Log with the old figure, the new figure, your name and the time."
       },
       {
         "title": "Import button",
@@ -619,7 +619,7 @@ export default [
     ],
     "title": "Activity Log",
     "overview": {
-      "what": "A per-item diary of everything that has happened to a SKU - stock received, stock issued, adjustments, bookings, releases and indents - written in plain language rather than ledger codes.",
+      "what": "A per-item diary of everything that has happened to a SKU - stock received, stock issued, adjustments, bookings, releases, indents, and changes to the item's selling prices - written in plain language rather than ledger codes.",
       "why": "Lets anyone see what happened to an item, when, by how much and who did it, without knowing what a movement class or an allocation balance is.",
       "users": [
         "Admin",
@@ -645,6 +645,10 @@ export default [
       {
         "title": "Filter",
         "detail": "Narrow by activity type and date range."
+      },
+      {
+        "title": "Price history",
+        "detail": "If you may see prices, every change to one of the item's four selling rates appears here with the old figure, the new figure, who changed it and when. Open the row to read the three. Readers without a pricing permission do not see these rows, or the filter for them."
       }
     ],
     "connections": [
@@ -674,12 +678,21 @@ export default [
         "direction": "one-way",
         "trigger": "Screen opened",
         "verified": true
+      },
+      {
+        "module": "Inventory Master",
+        "key": "inventory.master",
+        "why": "Saving the Pricing tab of Update Stock files the old and new figure for each rate it changed. It is the only record of what a price used to be - the product master holds the current figure only - so the row is written at the moment of the change, in the same step.",
+        "data": "Price tier, previous price, updated price, who and when",
+        "direction": "one-way",
+        "trigger": "A price saved from Update Stock, or a SKU Pricing import confirmed",
+        "verified": true
       }
     ],
     "impacts": [
       {
         "action": "Opening the screen",
-        "effect": "Nothing changes. Every endpoint behind it is read-only, and no screen or job writes an activity record - the log is calculated from history that already exists.",
+        "effect": "Nothing changes. Every endpoint behind it is read-only. The stock side of the log is calculated from history that already exists; price changes are the one thing written down as they happen, because a price that is overwritten leaves nothing to calculate from.",
         "kind": "manual",
         "verified": true
       },
@@ -718,6 +731,12 @@ export default [
       {
         "title": "Brand scope",
         "detail": "Only activity for brands your account may see is listed, including the indent side.",
+        "kind": "permission",
+        "verified": true
+      },
+      {
+        "title": "Prices need a pricing permission of their own",
+        "detail": "'View Stock Ledger' opens this screen but says nothing about prices, and the warehouse holds it. Price rows are added only for an account with 'View Pricing' or 'Manage Pricing'. Without one they are absent from the page, from the filter list and from the Excel export - not merely hidden.",
         "kind": "permission",
         "verified": true
       }

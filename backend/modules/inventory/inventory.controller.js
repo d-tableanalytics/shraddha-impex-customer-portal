@@ -8,6 +8,7 @@ import { recordAudit } from '../../utils/auditLog.js';
 import { registerMsilCode } from '../../utils/msilRegistry.js';
 import { msilAppliesTo } from '../../utils/msilVisibility.js';
 import { prefixMatch } from '../../utils/searchQuery.js';
+import { readStock } from '../../utils/stockAvailability.js';
 import { recomputeHealthForSkus } from './health.service.js';
 import {
   checkSkuAvailability, createSku, renameSku, deleteSku, skuReferences,
@@ -34,45 +35,15 @@ import {
 const SORT_SPECS = {
   'sku-asc': { skuCode: 1 },
   'sku-desc': { skuCode: -1 },
-  // `_available` is computed by the aggregation below, not stored on the
-  // product — the old spec sorted by `availableForSale`, a product field the
-  // ledger stopped updating at go-live.
-  'stock-asc': { _available: 1 },
-  'stock-desc': { _available: -1 },
+  // Sorts on the SAME stored field the rows display — see
+  // utils/stockAvailability.js. This is `{ brand: 1, availableForSale: -1 }`
+  // on the schema, so the sort is served by an index rather than a $lookup
+  // across the whole catalogue.
+  'stock-asc': { availableForSale: 1 },
+  'stock-desc': { availableForSale: -1 },
   'updated-desc': { updatedAt: -1 },
 };
 
-/** Sorts that need the balance projection joined in before paging. */
-const STOCK_SORTS = new Set(['stock-asc', 'stock-desc']);
-
-/**
- * Balances for a set of products, summed across locations.
- *
- * A SKU may hold stock in several locations while these screens show one row
- * per SKU, so the figures are totals — matching what the Health screen shows.
- *
- * Used for a whole page AND for a single product. It was named
- * `balancesForPage` and called only by the list, which is how the detail panel
- * came to render every balance as zero: shapeItem() defaults `balance` to null,
- * so a caller that forgot to join it in got 0/0/0/0 rather than an error.
- */
-const balancesFor = async (docs) => {
-  const skus = [...new Set(docs.map((d) => d.skuCode).filter(Boolean))];
-  if (skus.length === 0) return new Map();
-
-  const rows = await StockBalance.aggregate([
-    { $match: { skuCode: { $in: skus } } },
-    {
-      $group: {
-        _id: { skuCode: '$skuCode', brand: '$brand' },
-        onHand: { $sum: '$onHand' },
-        reserved: { $sum: '$reserved' },
-        incoming: { $sum: '$incoming' },
-      },
-    },
-  ]);
-  return new Map(rows.map((r) => [`${r._id.skuCode}::${r._id.brand}`, r]));
-};
 
 // Fields a caller may change through the master API. Everything else is either
 // identity that must not drift or a balance that only the stock ledger may
@@ -155,18 +126,18 @@ const asString = (value) => {
 /**
  * Shape a product document for the API.
  *
- * Balances come from M3's projection, passed in by the caller. They used to be
- * read from the product's own `totalAvailableQuantity`/`bookedQuantity`, which
- * no workflow has updated since the ledger went live — so a stock adjustment
- * posted from this very screen left the row showing its pre-adjustment figure
- * while Health and Ledger showed the truth.
+ * Balances come from the product document itself, through the SHARED reader in
+ * utils/stockAvailability.js — the same function the Product Catalogue uses, so
+ * the two screens cannot print different numbers for the same SKU. See that
+ * file for why the product document is the authoritative side and what this
+ * does not fix.
  *
- * `available` is computed, never stored, because storing it creates a third
- * number that can disagree with the other two.
+ * The screens that are ABOUT the ledger — Stock Ledger, Health, Adjustments,
+ * Counts, Reconciliation — still read the projection. A discrepancy belongs
+ * there, where somebody can act on it.
  */
-const shapeItem = (doc, { showMsil, balance = null }) => {
-  const onHand = balance?.onHand ?? 0;
-  const reserved = balance?.reserved ?? 0;
+const shapeItem = (doc, { showMsil }) => {
+  const { onHand, reserved, available, inTransit } = readStock(doc);
   return {
     id: doc._id,
     skuCode: doc.skuCode,
@@ -191,12 +162,12 @@ const shapeItem = (doc, { showMsil, balance = null }) => {
       safetyFactor: doc.safetyFactor ?? 0,
       itemParameter: doc.itemParameter || null,
     },
-    // From the balance projection (M3) — the ledger's own running total.
+    // The authoritative, bookable position — see utils/stockAvailability.js.
     balances: {
       onHand,
       reserved,
-      available: onHand - reserved,
-      inTransit: balance?.incoming ?? 0,
+      available,
+      inTransit,
     },
     // Whether this SKU has the inputs a health calculation needs. Computed here
     // rather than stored — M4 owns the real projection with its reason list.
@@ -208,17 +179,6 @@ const shapeItem = (doc, { showMsil, balance = null }) => {
     ),
     updatedAt: doc.updatedAt,
   };
-};
-
-/**
- * Balance for ONE product, or null when the ledger has no position for it.
- *
- * Exists so the single-product paths cannot silently omit the join the way they
- * previously did — the key format lives here rather than at each call site.
- */
-const balanceFor = async (doc) => {
-  const balances = await balancesFor([doc]);
-  return balances.get(`${doc.skuCode}::${doc.brand}`) ?? null;
 };
 
 /** Ceiling on one lookup. Large enough for a real sheet, bounded all the same. */
@@ -264,28 +224,26 @@ export const lookupItems = async (req, res, next) => {
     }
 
     const showMsil = msilAppliesTo(req.user);
-    const [products, balances, health] = await Promise.all([
+    const [products, health] = await Promise.all([
+      // The stock fields come from the product itself, through the shared
+      // reader — the same figures this SKU shows on the master list and in the
+      // catalogue. Reading the balance projection here reported a different
+      // quantity for the same SKU depending on which screen asked.
       Product.find(
         { skuCode: { $in: codes }, brand: { $in: brands } },
-        'skuCode brand msilCode description uom status',
+        'skuCode brand msilCode description uom status '
+        + 'totalAvailableQuantity bookedQuantity availableForSale inTransitQty',
       ).lean(),
-      StockBalance.aggregate([
-        { $match: { skuCode: { $in: codes }, brand: { $in: brands } } },
-        { $group: { _id: '$skuCode', onHand: { $sum: '$onHand' }, reserved: { $sum: '$reserved' } } },
-      ]),
       StockHealth.find({ skuCode: { $in: codes }, brand: { $in: brands } }, 'skuCode band').lean(),
     ]);
 
     const P = new Map(products.map((p) => [p.skuCode, p]));
-    const B = new Map(balances.map((b) => [b._id, b]));
     const H = new Map(health.map((h) => [h.skuCode, h]));
 
     const data = codes.map((code) => {
       const p = P.get(code);
       if (!p) return { skuCode: code, found: false };
-      const b = B.get(code);
-      const onHand = b?.onHand ?? 0;
-      const reserved = b?.reserved ?? 0;
+      const { onHand, reserved, available } = readStock(p);
       return {
         skuCode: code,
         found: true,
@@ -296,7 +254,7 @@ export const lookupItems = async (req, res, next) => {
         status: p.status,
         onHand,
         reserved,
-        available: onHand - reserved,
+        available,
         band: H.get(code)?.band ?? null,
       };
     });
@@ -430,45 +388,11 @@ export const listItems = async (req, res, next) => {
     // rather than reaching the database.
     const sortSpec = SORT_SPECS[asString(req.query.sort)] || SORT_SPECS['sku-asc'];
 
-    // Sorting by stock cannot use a product field any more — the quantities
-    // live in the balance projection. Those two sorts join to it and order on
-    // the joined value; every other sort paginates on the product first and
-    // then fetches balances for the page only, which is one small indexed read
-    // instead of a lookup across the whole catalogue.
-    const byStock = STOCK_SORTS.has(asString(req.query.sort));
-
-    const findDocs = byStock
-      ? Product.aggregate([
-        { $match: query },
-        {
-          $lookup: {
-            from: 'stockbalances',
-            let: { sku: '$skuCode', br: '$brand' },
-            pipeline: [
-              { $match: { $expr: { $and: [{ $eq: ['$skuCode', '$$sku'] }, { $eq: ['$brand', '$$br'] }] } } },
-              { $group: { _id: null, onHand: { $sum: '$onHand' }, reserved: { $sum: '$reserved' } } },
-            ],
-            as: 'bal',
-          },
-        },
-        {
-          $addFields: {
-            _onHand: { $ifNull: [{ $arrayElemAt: ['$bal.onHand', 0] }, 0] },
-            _reserved: { $ifNull: [{ $arrayElemAt: ['$bal.reserved', 0] }, 0] },
-          },
-        },
-        // Ordered by what is actually sellable, which is what "most stock"
-        // means to someone looking at this list.
-        { $addFields: { _available: { $subtract: ['$_onHand', '$_reserved'] } } },
-        { $sort: { _available: sortSpec._available, skuCode: 1 } },
-        { $skip: (page - 1) * limit },
-        { $limit: limit },
-        // An aggregation bypasses the schema's `select: false`, so the tier
-        // prices are dropped explicitly. The .find() branch below never carries
-        // them, and the inventory list must not either.
-        { $unset: 'prices' },
-      ])
-      : Product.find(query).sort(sortSpec).skip((page - 1) * limit).limit(limit).lean();
+    // Every sort, stock included, now orders on a STORED product field, so
+    // all of them page straight off an index — no $lookup across the catalogue.
+    // See utils/stockAvailability.js for why the stored figure is the one the
+    // list both sorts by and displays.
+    const findDocs = Product.find(query).sort(sortSpec).skip((page - 1) * limit).limit(limit).lean();
 
     const [docs, total, catalogue] = await Promise.all([
       findDocs,
@@ -481,12 +405,9 @@ export const listItems = async (req, res, next) => {
         : Promise.resolve(null),
     ]);
 
-    // One indexed read for the page's SKUs, summed across locations.
-    const balances = await balancesFor(docs);
-
     res.status(200).json({
       success: true,
-      data: docs.map((d) => shapeItem(d, { showMsil, balance: balances.get(`${d.skuCode}::${d.brand}`) })),
+      data: docs.map((d) => shapeItem(d, { showMsil })),
       pagination: {
         total,
         page,
@@ -521,7 +442,6 @@ export const getItem = async (req, res, next) => {
       success: true,
       data: shapeItem(doc, {
         showMsil: msilAppliesTo(req.user),
-        balance: await balanceFor(doc),
       }),
     });
   } catch (error) {
@@ -691,12 +611,15 @@ export const updatePlanning = async (req, res, next) => {
     if (updates.status && updates.status !== 'Active') {
       // READ FROM THE M3 PROJECTION, NOT THE PRODUCT DOCUMENT.
       //
-      // `totalAvailableQuantity` / `bookedQuantity` on the product are the
-      // deprecated pre-M3 mirror. Since M3 the ledger owns the balance and
-      // those fields are no longer maintained — they sit at zero on most rows.
-      // Reading them here meant the guard was checking a value that is now
-      // structurally stale, so a SKU holding real ledger stock would sail
-      // through and disappear from every report while its movements remained.
+      // This is a SAFETY FENCE, not a displayed figure, and it stays on the
+      // ledger deliberately even though the screens now show the product's own
+      // position (see utils/stockAvailability.js). The two can disagree, and
+      // for retiring a SKU the conservative side is the right one: a product
+      // whose movement history still shows stock must not be retired and
+      // vanish from every report while those movements remain.
+      //
+      // The message below names the ledger as its source, so a blocked retire
+      // cannot read as a contradiction of the balance shown on the row.
       //
       // Summed across locations: the product is retired as a whole, so stock
       // anywhere blocks it.
@@ -708,8 +631,10 @@ export const updatePlanning = async (req, res, next) => {
       const reserved = bal?.reserved ?? 0;
       if (onHand !== 0 || reserved > 0) {
         errors.push(
-          `Cannot set status to ${updates.status} while stock remains ` +
-          `(on hand ${onHand}, reserved ${reserved}). Clear the balance first.`,
+          `Cannot set status to ${updates.status} while the stock ledger still `
+          + `holds a position for this SKU (on hand ${onHand}, reserved ${reserved}). `
+          + 'This is the ledger position, which can differ from the balance shown '
+          + 'on the row. Clear it first.',
         );
       }
     }
@@ -803,7 +728,6 @@ export const updatePlanning = async (req, res, next) => {
       success: true,
       data: shapeItem(updated, {
         showMsil: msilAppliesTo(req.user),
-        balance: await balanceFor(updated),
       }),
     });
   } catch (error) {
@@ -1078,7 +1002,6 @@ export const createItem = async (req, res, next) => {
       warnings,
       data: shapeItem(fresh, {
         showMsil: msilAppliesTo(req.user),
-        balance: await balanceFor(fresh),
       }),
     });
   } catch (error) { skuFail(error, res, next); }
@@ -1206,7 +1129,6 @@ export const renameItemCode = async (req, res, next) => {
       carried: result.carried,
       data: shapeItem(fresh, {
         showMsil: msilAppliesTo(req.user),
-        balance: await balanceFor(fresh),
       }),
     });
   } catch (error) { skuFail(error, res, next); }

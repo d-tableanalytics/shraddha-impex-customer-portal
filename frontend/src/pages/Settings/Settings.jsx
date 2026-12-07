@@ -1,23 +1,52 @@
 import { useState, useRef } from 'react';
 import { Card, CardContent } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { User, Mail, Building, Shield, Key, Trash2 } from 'lucide-react';
+import { User, Mail, Building, Shield, Key, Trash2, Eye, EyeOff } from 'lucide-react';
 import { useUserStore } from '../../store/userStore';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 
-import { isSuperAdmin } from '../../utils/permissions';
 import { ModuleInfoButton } from "../../components/common/ModuleInfoButton";
+/**
+ * The three boxes of the change-password form, in order.
+ *
+ * A list rather than three copies of the same markup: they differ only in their
+ * label and their autocomplete hint, and three hand-written copies is three
+ * places for the show/hide toggle or the error clearing to be forgotten in one.
+ *
+ * `autoComplete` matters — it is what tells a password manager which box holds
+ * the old secret and which holds the new one, and without it managers offer to
+ * fill all three with the current password.
+ */
+const PASSWORD_FIELDS = [
+  { key: 'current', label: 'Current Password', autoComplete: 'current-password' },
+  { key: 'next', label: 'New Password', autoComplete: 'new-password' },
+  { key: 'confirm', label: 'Confirm New Password', autoComplete: 'new-password' },
+];
+
 export const Settings = () => {
   const { user, updateProfile, changePassword } = useUserStore();
   const [activeTab, setActiveTab] = useState('profile');
 
-  const isAdmin = isSuperAdmin(user);
-
-  // The Security (change password) tab is available to admins only.
+  /*
+   * ── WHO MAY CHANGE THEIR OWN PASSWORD ────────────────────────────────────
+   *
+   * Everyone with an account, customers included.
+   *
+   * The Security tab used to be rendered only for a Super Admin, so a customer
+   * signing in to the Customer Portal had no way to change the password their
+   * administrator had issued them — the only route was to ask the desk to reset
+   * it, which means somebody else choosing and knowing it.
+   *
+   * That gate was only ever on the SCREEN. `PUT /auth/me/password` has always
+   * been behind `protect` alone and has always acted on `req.user.id`, so the
+   * capability existed and the backend already enforces the one rule that
+   * matters: you may change YOUR OWN password and nobody else's. Admin-managed
+   * resets are a different route (`PUT /users/:id/password`) and are untouched.
+   */
   const tabs = [
     { id: 'profile', label: 'My Profile', icon: User },
-    ...(isAdmin ? [{ id: 'security', label: 'Security', icon: Shield }] : []),
+    { id: 'security', label: 'Security', icon: Shield },
   ];
 
   // --- Profile ---
@@ -65,28 +94,57 @@ export const Settings = () => {
   // --- Security (change own password) ---
   const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
   const [savingPw, setSavingPw] = useState(false);
+  // Which boxes are currently revealed. Per field, not one switch for all
+  // three: the reason to reveal the new password (checking what you typed) is
+  // not a reason to put your current one on the screen as well.
+  const [shown, setShown] = useState({ current: false, next: false, confirm: false });
+  // Shown under the form rather than only as a toast, so the reason a refused
+  // change was refused stays on screen while it is being corrected.
+  const [pwError, setPwError] = useState(null);
 
-  const handleUpdatePassword = async () => {
-    if (!pw.current || !pw.next) {
-      toast.error('Please fill in all password fields.');
+  /*
+   * MIN_PASSWORD_LENGTH in backend/utils/password.js. Checked here only to save
+   * a round trip on an obvious mistake — the server validates independently and
+   * is the authority. If the two ever disagree the server wins, and its message
+   * is what gets shown.
+   */
+  const MIN_PASSWORD_LENGTH = 5;
+
+  const passwordProblem = () => {
+    if (!pw.current || !pw.next || !pw.confirm) return 'Please fill in all three password fields.';
+    if (pw.next.length < MIN_PASSWORD_LENGTH) {
+      return `Your new password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+    }
+    if (pw.next !== pw.confirm) return 'The new passwords do not match.';
+    // Caught here because the server accepts it and the change would then be a
+    // no-op the person believes worked.
+    if (pw.next === pw.current) return 'Your new password must be different from your current one.';
+    return null;
+  };
+
+  const handleUpdatePassword = async (e) => {
+    e?.preventDefault?.();
+    const problem = passwordProblem();
+    if (problem) {
+      setPwError(problem);
+      toast.error(problem);
       return;
     }
-    if (pw.next.length < 5) {
-      toast.error('New password must be at least 5 characters.');
-      return;
-    }
-    if (pw.next !== pw.confirm) {
-      toast.error('New passwords do not match.');
-      return;
-    }
+    setPwError(null);
     setSavingPw(true);
     const res = await changePassword(pw.current, pw.next);
     setSavingPw(false);
     if (res.success) {
-      toast.success('Password updated');
+      toast.success('Password updated. Your other sessions have been signed out.');
       setPw({ current: '', next: '', confirm: '' });
+      setShown({ current: false, next: false, confirm: false });
     } else {
-      toast.error(res.error || 'Failed to update password');
+      // The server's own wording — "Current password is incorrect", the
+      // strength rule, or the rate limiter's refusal — rather than a generic
+      // line that hides which of them it was.
+      const message = res.error || 'Could not update your password. Please try again.';
+      setPwError(message);
+      toast.error(message);
     }
   };
 
@@ -101,9 +159,7 @@ export const Settings = () => {
             <ModuleInfoButton />
           </div>
           <p className="text-sm text-slate-500 mt-1">
-            {isAdmin
-              ? 'Manage your personal profile and security.'
-              : 'Manage your personal profile.'}
+            Manage your personal profile and security.
           </p>
         </div>
       </div>
@@ -218,41 +274,80 @@ export const Settings = () => {
             </div>
           )}
 
-          {activeTab === 'security' && isAdmin && (
+          {activeTab === 'security' && (
             <Card>
               <CardContent className="p-6">
                 <h3 className="text-lg font-bold text-slate-800 mb-1">Change Password</h3>
-                <p className="text-sm text-slate-500 mb-6">Update the password you use to sign in.</p>
+                <p className="text-sm text-slate-500 mb-6">
+                  Update the password you use to sign in. You stay signed in here; any other
+                  device signed in to this account is signed out.
+                </p>
 
-                <div className="flex flex-col gap-6 max-w-md">
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Current Password</label>
-                    <div className="relative">
-                      <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                      <input type="password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} placeholder="••••••••" className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 font-medium text-slate-800" />
+                <form onSubmit={handleUpdatePassword} className="flex flex-col gap-6 max-w-md">
+                  {/* `username` is hidden and read-only purely so password
+                      managers can file the change against the right account —
+                      without it they offer to save the new password under no
+                      identity, or under the last one they saw. */}
+                  <input
+                    type="text"
+                    name="username"
+                    autoComplete="username"
+                    value={user?.email || ''}
+                    readOnly
+                    hidden
+                  />
+
+                  {PASSWORD_FIELDS.map(({ key, label, autoComplete }) => (
+                    <div key={key} className="flex flex-col gap-1.5">
+                      <label
+                        htmlFor={`pw-${key}`}
+                        className="text-xs font-bold text-slate-500 uppercase tracking-wider"
+                      >
+                        {label}
+                      </label>
+                      <div className="relative">
+                        <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                        <input
+                          id={`pw-${key}`}
+                          name={key}
+                          type={shown[key] ? 'text' : 'password'}
+                          autoComplete={autoComplete}
+                          value={pw[key]}
+                          onChange={(e) => { setPw({ ...pw, [key]: e.target.value }); setPwError(null); }}
+                          placeholder="••••••••"
+                          className="w-full pl-10 pr-11 py-2 border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 font-medium text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShown((v) => ({ ...v, [key]: !v[key] }))}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                          aria-label={shown[key] ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+                          aria-pressed={shown[key]}
+                          title={shown[key] ? 'Hide' : 'Show'}
+                          tabIndex={-1}
+                        >
+                          {shown[key] ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">New Password</label>
-                    <div className="relative">
-                      <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                      <input type="password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} placeholder="••••••••" className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 font-medium text-slate-800" />
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Confirm New Password</label>
-                    <div className="relative">
-                      <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                      <input type="password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} placeholder="••••••••" className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 font-medium text-slate-800" />
-                    </div>
-                  </div>
+                  ))}
+
+                  <p className="text-xs text-slate-400 -mt-2">
+                    At least {MIN_PASSWORD_LENGTH} characters, and different from your current password.
+                  </p>
+
+                  {pwError && (
+                    <p role="alert" className="text-sm font-semibold text-error-600 bg-error-50 border border-error-200 rounded-lg px-3 py-2">
+                      {pwError}
+                    </p>
+                  )}
 
                   <div className="mt-2">
-                    <Button variant="primary" onClick={handleUpdatePassword} disabled={savingPw}>
+                    <Button type="submit" variant="primary" disabled={savingPw}>
                       {savingPw ? 'Updating...' : 'Update Password'}
                     </Button>
                   </div>
-                </div>
+                </form>
               </CardContent>
             </Card>
           )}

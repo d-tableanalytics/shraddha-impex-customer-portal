@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import { PageHeader } from "../../components/common/PageHeader";
 import { BulkUploadCard } from "../../components/upload/BulkUploadCard";
 import { ExcelPreviewTable } from "../../components/tables/ExcelPreviewTable";
@@ -14,8 +14,11 @@ import {
   downloadTemplate,
   downloadErrorReport,
 } from "../../utils/excelParser";
-import { api } from "../../services/api";
 import { reservationsApi } from "../../services/reservations";
+import { customersApi } from "../../services/users";
+import { CustomerSelect, customerDisplayName } from "../../components/booking/CustomerSelect";
+import { useUserStore } from "../../store/userStore";
+import { canUseSalesDesk } from "../../utils/permissions";
 import toast from "react-hot-toast";
 import { Download, AlertTriangle, Check, RefreshCw, PackageCheck, PackageX } from "lucide-react";
 import { computeReview, linesFromBulkRows } from "../../utils/bookingReview";
@@ -42,14 +45,53 @@ const BOOKING_STAGES = [
 
 export const BulkUpload = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { file, rows, summary, setFile, setRows, updateRow, reset: resetStore } =
     useBulkImportStore();
   // Only to refresh the Selection List badge afterwards. An upload no longer
   // writes to the list, but a booking consumes stock, and any line the customer
   // is already holding is worth re-reading once the numbers have moved.
   const { fetchReservations } = useCartStore();
-  // non-MSIL customers upload by SKU Code alone.
-  const showMsilCode = useShowMsilCode();
+  /**
+   * ── WHO THE UPLOADED SHEET IS FOR ────────────────────────────────────────
+   *
+   * The same optional Select Customer that Create Booking already offers, and
+   * deliberately the same component, API, permission test and server contract —
+   * see CustomerSelect and backend/utils/bookingActor.js.
+   *
+   * Left empty, nothing changes: the sheet books onto the uploader's own
+   * account, which is what every customer's upload does and what this screen
+   * has always done.
+   *
+   * Chosen, the booking BELONGS to that customer (their Booking History, their
+   * indents, their emails) while the signed-in staff member stays its CREATOR —
+   * the server stamps `createdBy*` from the token and never from the request
+   * body, so the accountability trail cannot be spoofed by the client.
+   *
+   * `canUseSalesDesk` is the same frontend test Create Booking uses; the server
+   * independently refuses anyone without `view_all_bookings`, so this control
+   * only decides whether the field is worth drawing.
+   */
+  const { user } = useUserStore();
+  const booksForOthers = canUseSalesDesk(user);
+  const [customer, setCustomerState] = useState(null);
+  const customerId = customer?._id || customer?.id || null;
+
+  /*
+   * MSIL applicability follows the CUSTOMER the sheet is for, not the
+   * salesperson uploading it. It decides whether the template has an MSIL Code
+   * column, whether the parser reads one, and whether the preview shows it —
+   * so reading it off the staff member would hand a non-MSIL customer's upload
+   * a column their account has no codes for.
+   *
+   * The hook stays the answer for everyone booking on their own account.
+   */
+  const ownShowMsilCode = useShowMsilCode();
+  const showMsilCode = customer
+    ? (String(customer.customerCategory || "").toUpperCase() === "MSIL"
+      || customer.showMsilCode === true)
+    : ownShowMsilCode;
   const [isParsing, setIsParsing] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   // Which stage a running upload is in ('reading' | 'validating'), and how many
@@ -58,6 +100,42 @@ export const BulkUpload = () => {
   const [stageRows, setStageRows] = useState(0);
   const [excludedRowIds, setExcludedRowIds] = useState([]);
   const [outcome, setOutcome] = useState(null);
+
+  /*
+   * Back from "+ Add Customer".
+   *
+   * Customer Management returns here with `?customer=<id>`; the account is
+   * selected and the parameter dropped, so a reload cannot re-select it over a
+   * later choice. Identical to the handling on Create Booking — same component,
+   * same round trip, same reasoning.
+   */
+  useEffect(() => {
+    const id = searchParams.get("customer");
+    if (!booksForOthers || !id) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const found = await customersApi.getById(id);
+        if (cancelled) return;
+        if (found) {
+          handleCustomerChange(found);
+          toast.success(`${customerDisplayName(found)} selected.`);
+        } else {
+          toast.error("That customer could not be found. Search for them to select them.");
+        }
+      } catch {
+        if (!cancelled) toast.error("Could not load the customer. Search for them to select them.");
+      } finally {
+        if (!cancelled) {
+          const next = new URLSearchParams(searchParams);
+          next.delete("customer");
+          setSearchParams(next, { replace: true });
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, booksForOthers]);
 
   // Clearing the session also clears row exclusions.
   const reset = () => {
@@ -85,10 +163,27 @@ export const BulkUpload = () => {
     });
 
   const validateRows = async (rowsToValidate) => {
-    const response = await api.post("/reservations/validate-bulk", { rows: rowsToValidate });
-    const validatedRows = response.data.data;
+    // Validated under the CHOSEN customer's rules — brand access, MSIL, MOQ.
+    // Without this the preview would be checked against the uploader and the
+    // commit against the customer, so a clean sheet could still be refused on
+    // the Continue button. See validateBulk on the server.
+    const validatedRows = await reservationsApi.validateBulk(rowsToValidate, { customerId });
     setRows(validatedRows);
     return validatedRows;
+  };
+
+  /**
+   * Choosing (or clearing) the customer throws the session away.
+   *
+   * The rows on screen were parsed and validated against the PREVIOUS account's
+   * brand access, MSIL applicability and MOQ, so every status badge on them is
+   * an answer to a question nobody is asking any more. Keeping them would let a
+   * sheet validated for one customer be booked onto another.
+   */
+  const handleCustomerChange = (next) => {
+    const sameAsBefore = (next?._id || next?.id || null) === customerId;
+    setCustomerState(next || null);
+    if (!sameAsBefore) reset();
   };
 
   const handleUpload = async (uploadedFile) => {
@@ -194,7 +289,7 @@ export const BulkUpload = () => {
 
     setIsConfirming(true);
     try {
-      const result = await reservationsApi.directBooking(bookingItems);
+      const result = await reservationsApi.directBooking(bookingItems, { customerId });
 
       // The upload has been committed, so the session is cleared — the rows are
       // now a booking and re-submitting them would book them twice.
@@ -207,6 +302,19 @@ export const BulkUpload = () => {
       invalidateBookingData();
 
       setOutcome({
+        /*
+         * Whose booking it is, as the SERVER resolved it — not the name in the
+         * picker. The two agree, but only one of them is the record, and a
+         * confirmation screen that reports the client's own guess is how a
+         * booking silently lands on the wrong account without anybody noticing.
+         *
+         * Only when somebody booked ON BEHALF of a customer. `createdBy` is
+         * non-null exactly then (it is the staff stamp), so it is the server's
+         * own answer to "was this placed for somebody else" — and telling a
+         * customer who uploaded their own sheet that it was booked for
+         * themselves is noise.
+         */
+        customer: result?.createdBy ? (result?.customer?.name || null) : null,
         outcome: result?.outcome || (result?.totals?.totalConfirmed > 0 ? "booking" : "indent"),
         orderId: result?.orderId || "",
         indentId: result?.indentId || "",
@@ -253,6 +361,30 @@ export const BulkUpload = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-[30fr_70fr] gap-8 items-start">
         <div className="flex flex-col gap-6">
+          {/* SELECT CUSTOMER — Sales / Admin only, and optional. The sheet is
+              booked onto the chosen customer's account, or onto the uploader's
+              own when none is chosen. Above the drop zone because it changes
+              what a valid sheet IS: the template's columns, the brands that
+              resolve, and the MOQ every quantity is checked against. */}
+          {booksForOthers && (
+            <div className="bg-white border border-slate-200 p-5 rounded-xl">
+              <CustomerSelect
+                value={customer}
+                onChange={handleCustomerChange}
+                disabled={isParsing || isConfirming}
+                returnTo={`${location.pathname}${location.search || ""}`}
+                hint="Optional — the booking from this sheet is created on the customer's account and appears in their Booking History. Leave empty to book on your own account."
+              />
+              {customer && (
+                <p className="mt-3 text-[11px] text-slate-500 leading-relaxed">
+                  Rows are validated against <span className="font-semibold">{customerDisplayName(customer)}</span>'s
+                  brand access, MSIL setting and minimum order quantity. You remain the booking's creator
+                  in Activity Logs.
+                </p>
+              )}
+            </div>
+          )}
+
           <BulkUploadCard
             file={file}
             onUpload={handleUpload}
@@ -451,6 +583,7 @@ export const BulkUpload = () => {
                 </p>
                 <p className="text-xs text-slate-500">
                   {outcome.lines} line{outcome.lines === 1 ? "" : "s"} from your upload
+                  {outcome.customer ? <> · for <span className="font-semibold text-slate-700">{outcome.customer}</span></> : null}
                 </p>
               </div>
             </div>

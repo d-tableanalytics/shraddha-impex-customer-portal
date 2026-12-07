@@ -48,6 +48,7 @@ import AuditLog from '../models/AuditLog.js';
 import Order, { LINE_ORDER } from '../models/Order.js';
 import { Product } from '../models/Product.js';
 import Reservation from '../models/Reservation.js';
+import { currentMsilCodes, resolveMsil } from './msilResolver.js';
 
 /**
  * A customer edit RESETS the baseline the desk's changes are measured from,
@@ -233,25 +234,44 @@ export const openIndentLinesFor = async (orderId, { rows = null } = {}) => {
     indentNumber,
     status: { $in: ['Pending', 'Partially Confirmed'] },
   })
-    .select('reservationId skuCode msilCode quantity status reservationDate expiryDate supplyDate supplyCheck')
+    // `productId` is selected for the MSIL resolution below, not for display:
+    // it is the stable identity an MSIL code can be re-read against after the
+    // Inventory Master has changed it. See utils/msilResolver.js.
+    .select('reservationId productId customerId skuCode msilCode quantity status reservationDate expiryDate supplyDate supplyCheck')
     .sort({ skuCode: 1 })
     .lean();
 
-  // Both lookups are skipped entirely for a booking stock covered in full,
-  // which is most of them.
-  const [booked, names] = reservations.length
+  // All three lookups are skipped entirely for a booking stock covered in
+  // full, which is most of them.
+  const [booked, names, msil] = reservations.length
     ? await Promise.all([
       bookedSkusFor(orderId, rows),
       productNamesForSkus(reservations.map((r) => r.skuCode)),
+      currentMsilCodes(reservations),
     ])
-    : [new Set(), new Map()];
+    : [new Set(), new Map(), new Map()];
 
   return {
     indentNumber,
+    /**
+     * Whose indent this is.
+     *
+     * Added for the delivery-schedule document, which has to name the customer
+     * and may have NO order rows to read them off — a booking stock covered
+     * none of exists only as these reservations. Null when the indent is empty.
+     */
+    customerId: reservations[0]?.customerId || null,
     lines: reservations.map((r) => ({
       reservationId: r.reservationId,
       skuCode: r.skuCode,
-      msilCode: r.msilCode || null,
+      /*
+       * The code the Inventory Master holds NOW. The reservation's own
+       * `msilCode` is a snapshot taken at confirmation, and an MSIL code is
+       * editable; resolved by `productId`, the stable identity that survives
+       * the edit. Falls back to the snapshot when the product is gone.
+       * See utils/msilResolver.js.
+       */
+      msilCode: resolveMsil(msil, r),
       // The material's name, so a line can be recognised without looking the
       // code up. Null when the master has none — the screen falls back to the
       // SKU, which it is already showing.
@@ -338,6 +358,11 @@ export const buildChangeSummary = async (rows, orderId) => {
   // and not the pendingQty frozen on the order row.
   const indentBySku = await openIndentBySku(orderId);
 
+  // The LIVE MSIL codes, for the same reason: the row's own `msilCode` is a
+  // snapshot, and the Inventory Master is where the code is edited. One query
+  // for the whole booking. See utils/msilResolver.js.
+  const msil = await currentMsilCodes(rows);
+
   const lines = rows.map((r) => {
     const booked = r.confirmedQty || 0;
     const indent = indentBySku.get(r.skuCode) || 0;
@@ -348,7 +373,7 @@ export const buildChangeSummary = async (rows, orderId) => {
     const total = booked + indent;
     const base = {
       skuCode: r.skuCode,
-      msilCode: r.msilCode || null,
+      msilCode: resolveMsil(msil, r),
       fromSku: null,
       onPo: total,
       booked,
@@ -387,7 +412,10 @@ export const buildChangeSummary = async (rows, orderId) => {
   for (const [skuCode, qty] of removed) {
     if (currentSkus.has(skuCode)) continue;
     lines.push({
-      skuCode, msilCode: null, fromSku: null,
+      // A line the desk REMOVED: its code is not on any surviving row, so the
+      // master is the only place left to read it from. Null when the SKU is
+      // gone from the master as well, which is what it has always been.
+      skuCode, msilCode: resolveMsil(msil, { skuCode }, null), fromSku: null,
       onPo: qty, booked: 0, change: -qty, indent: indentBySku.get(skuCode) || 0,
       type: 'removed',
     });

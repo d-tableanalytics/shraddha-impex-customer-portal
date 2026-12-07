@@ -8,7 +8,7 @@ import { sendEmail } from '../../utils/mailer.js';
 import { bookingCc } from '../../utils/bookingRecipients.js';
 import { assertBookingEditable, isPlaceholderPo } from '../../utils/bookingLock.js';
 import { hasPermission, PERMISSIONS } from '../../middlewares/rbac.js';
-import { boxKey, currentBoxNumbers, shapeBooking, pricingSummary } from './booking.shape.js';
+import { boxKey, currentBoxNumbers, currentProductFacts, shapeBooking, pricingSummary } from './booking.shape.js';
 import {
   standaloneReservationsByBooking, shapeStandaloneBookings, loadStandaloneBooking,
 } from './standaloneBookings.js';
@@ -137,7 +137,16 @@ const bookingMoq = async (req, rows) => {
   return { applies, value: customerMoqValue(customer), bySku };
 };
 
-const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null } = {}) => {
+/**
+ * `boxNumbers` / `msilCodes` are the maps from currentProductFacts(). Either
+ * may be supplied on its own: whatever is missing is fetched here, in the one
+ * query that serves both. The PO path deliberately supplies an EMPTY box map
+ * (the snapshot is the record once the PO is raised) while still letting the
+ * MSIL code resolve live — it is a cross-reference to the customer's own part
+ * numbering, not a picking instruction, and the desk reconciles on the current
+ * one. See utils/msilResolver.js.
+ */
+const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, msilCodes = null } = {}) => {
   const indentBySku = await openIndentBySku(rows[0]?.orderId);
 
   /**
@@ -166,10 +175,13 @@ const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null } 
       : indentRaw.lines,
   };
 
-  return shapeBooking(rows, boxNumbers ?? await currentBoxNumbers(rows), {
+  const facts = (boxNumbers && msilCodes) ? null : await currentProductFacts(rows);
+
+  return shapeBooking(rows, boxNumbers ?? facts.boxNumbers, {
     includePricing,
     indentBySku,
     indent,
+    msilCodes: msilCodes ?? facts.msilCodes,
     moq: await bookingMoq(req, rows),
     value: includePricing ? await valueBooking({ rows, indentBySku }) : null,
   });
@@ -452,7 +464,7 @@ export const getBookings = async (req, res, next) => {
     }
 
     // One lookup for every row on the screen, not one per booking.
-    const boxNumbers = await currentBoxNumbers(rows);
+    const { boxNumbers, msilCodes } = await currentProductFacts(rows);
     const all = await attachCustomerDetails(
       // One indent query for the whole page rather than one per booking - see
       // openIndentsByOrder.
@@ -468,6 +480,7 @@ export const getBookings = async (req, res, next) => {
           const indentBySku = indents.get(String(b[0]?.orderId)) ?? new Map();
           shaped.push({
             ...shapeBooking(b, boxNumbers, {
+              msilCodes,
               includePricing: mayPrice(req.user),
               indentBySku,
               value: mayPrice(req.user) ? await valueBooking({ rows: b, indentBySku }) : null,
@@ -1512,7 +1525,10 @@ export const raisePo = async (req, res, next) => {
           const hasScheduleTable = Boolean(parts.tableHtml);
 
           const body = buildPoRaisedEmail({
-            customerName: customer?.user || customer?.company || updated[0].company || 'Customer',
+            // The account's own name leads; the contact and the company stay
+            // behind it for legacy records that carry no `customerName`.
+            customerName: customer?.customerName || customer?.user || customer?.company
+              || updated[0].company || 'Customer',
             orderId,
             poNumber,
             summary,

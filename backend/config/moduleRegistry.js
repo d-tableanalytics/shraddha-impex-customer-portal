@@ -866,6 +866,21 @@ export const MODULES = [
         actions: { edit: ['assign_work_queue_task'] },
       },
       {
+        /**
+         * The PC's cell. Also a capability rather than a screen: it widens
+         * WHOSE tasks the existing Delegation and Checklist controls act on,
+         * it adds no control of its own.
+         *
+         * Separate from `assignment` on purpose - deciding who does a task and
+         * doing a task for somebody are different trusts, and a business that
+         * wants one without the other must be able to say so.
+         */
+        key: 'on_behalf',
+        label: 'Act on Behalf of Assignee',
+        path: null,
+        actions: { edit: ['act_on_behalf_work_queue'] },
+      },
+      {
         key: 'completion',
         label: 'Task Completion',
         path: null,

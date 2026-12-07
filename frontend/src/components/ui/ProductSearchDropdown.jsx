@@ -11,6 +11,25 @@ export const ProductSearchDropdown = ({
   value,
   onChange,
   error,
+  /**
+   * THE SAME PICKER, SIZED FOR A TABLE CELL.
+   *
+   * Standalone (a form field on a page) the field has room to spare, and the
+   * magnifier and the generous inset are what make it read as a search box.
+   *
+   * Inside a column of a drawer table it has no room at all, and that chrome
+   * is spent on the one thing the cell exists to show. The leading icon alone
+   * takes 36px of a column that gets ~190px, and the value that has to fit in
+   * what is left is a PART NUMBER — the string the desk reads back against a
+   * paper PO. So compact drops the icon (the placeholder already says what the
+   * field is for), tightens the inset to the width of the spinner it still has
+   * to keep clear, and sets the text in `font-mono tabular-nums`, which both
+   * matches <CodeValue> in the read-only rows of the same column and gives the
+   * caller a per-character width it can size the column from.
+   *
+   * Default false: every existing call site keeps the field it had.
+   */
+  compact = false,
 }) => {
   const [inputValue, setInputValue] = useState(value);
   const [isOpen, setIsOpen] = useState(false);
@@ -180,22 +199,40 @@ export const ProductSearchDropdown = ({
         <input
           type="text"
           value={inputValue}
+          /* An input SCROLLS its value rather than wrapping it, so a code too
+             long for the box has its start or its end out of sight. The column
+             is sized so that does not happen (see the caller), but `title` is
+             set regardless: it is the same promise <CodeValue> makes in the
+             read-only rows of that column — the whole value is always one
+             hover, and one copy, away. Never set to "" , which would render an
+             empty tooltip on an empty field. */
+          title={inputValue || undefined}
           onChange={handleInputChange}
           onFocus={() => setIsOpen(true)}
           placeholder={placeholder}
-          className={`w-full pl-9 pr-8 py-2 text-sm bg-white border rounded-lg shadow-sm outline-none transition-all ${
+          className={`w-full text-sm bg-white border rounded-lg shadow-sm outline-none transition-all ${
+            /* The right inset is NOT decoration in either mode: it is the room
+               the search spinner drops into. Reserved whether or not a search
+               is running, because a padding that appeared with the spinner
+               would shunt the text sideways mid-keystroke. */
+            compact
+              ? "pl-2.5 pr-7 py-1.5 font-mono tabular-nums tracking-tight"
+              : "pl-9 pr-8 py-2"
+          } ${
             error
               ? "border-error-500 focus:border-error-500 focus:ring-1 focus:ring-error-500"
               : "border-slate-300 focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
           }`}
         />
 
-        <div className="absolute left-3 top-2.5 text-slate-400">
-          <Search size={16} />
-        </div>
+        {!compact && (
+          <div className="absolute left-3 top-2.5 text-slate-400">
+            <Search size={16} />
+          </div>
+        )}
 
         {searching && (
-          <div className="absolute right-3 top-2.5 text-slate-400">
+          <div className={`absolute text-slate-400 ${compact ? "right-2 top-2" : "right-3 top-2.5"}`}>
             <Loader2 size={16} className="animate-spin text-primary-500" />
           </div>
         )}

@@ -6,6 +6,7 @@ import { withCatalogueBoxNoVisibility } from '../../utils/boxNoVisibility.js';
 import { prefixMatch, containsMatch, escapedTerm } from '../../utils/searchQuery.js';
 
 import { seesAllRecords } from '../../utils/dataScope.js';
+import { readStock, withCatalogueStock, withCatalogueStockAll } from '../../utils/stockAvailability.js';
 // Map brand param → correct Mongoose model
 // Any configured brand (utils/brandRegistry.js), by name or key in any case.
 const getModel = (brand) => {
@@ -134,12 +135,19 @@ export const getInventory = async (req, res, next) => {
 
     const total = perModel.reduce((sum, m) => sum + m.total, 0);
 
+    /*
+     * Stock goes out through the SHARED reader in utils/stockAvailability.js —
+     * the same function the Inventory master's shapeItem() calls. The field
+     * values are unchanged by it; routing them through it is what makes the
+     * two screens provably one definition rather than two that happen to
+     * match today. Nothing is persisted.
+     */
     res.status(200).json({
       success: true,
       // Box numbers are an internal picking location. The catalogue rows are
       // returned whole, so a customer would otherwise receive boxNo in the JSON
       // even though their table has no column for it.
-      data: withCatalogueBoxNoVisibility(merged, req.user),
+      data: withCatalogueBoxNoVisibility(withCatalogueStockAll(merged), req.user),
       pagination: { total, page, pages: Math.ceil(total / limit) || 1 },
       // KPI tiles describe the whole catalogue, so they ignore the search filter.
       totals: {
@@ -240,7 +248,7 @@ export const searchProducts = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: withCatalogueBoxNoVisibility(products, req.user),
+      data: withCatalogueBoxNoVisibility(withCatalogueStockAll(products), req.user),
       pagination: { total, page, pages: Math.ceil(total / limit) || 1 },
     });
   } catch (error) {
@@ -289,7 +297,7 @@ export const getProducts = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: withCatalogueBoxNoVisibility(products, req.user),
+      data: withCatalogueBoxNoVisibility(withCatalogueStockAll(products), req.user),
       pagination: { total, page, pages: Math.ceil(total / limit) || 1 },
     });
   } catch (error) {
@@ -309,15 +317,20 @@ export const getProductByCode = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Access to this brand is restricted for your account.' });
     }
 
+    // `.lean()` so the shared reader returns a plain object the response can
+    // carry, rather than a hydrated document it cannot add fields to.
     const product = await Model.findOne({
       $or: [{ skuCode: req.params.skuCode }, { msilCode: req.params.skuCode }]
-    });
+    }).lean();
 
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
 
-    res.status(200).json({ success: true, data: withCatalogueBoxNoVisibility(product, req.user) });
+    res.status(200).json({
+      success: true,
+      data: withCatalogueBoxNoVisibility(withCatalogueStock(product), req.user),
+    });
   } catch (error) {
     next(error);
   }
@@ -476,7 +489,9 @@ export const lookupProducts = async (req, res, next) => {
         brand: p.brand,
         msilCode: msilApplies ? (p.msilCode ?? null) : null,
         category: Array.isArray(p.category) ? p.category.join(', ') : (p.category || null),
-        available: Math.max(0, p.availableForSale ?? 0),
+        // Floored at zero for a customer-facing figure, but read through the
+        // shared reader so it is the same quantity the catalogue row shows.
+        available: Math.max(0, readStock(p).available),
         moq: p.moq || 1,
         status: p.status ?? null,
       });

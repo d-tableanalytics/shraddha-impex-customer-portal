@@ -47,9 +47,25 @@ const priceBookFor = async (rows) => {
   if (!skus.length) return new Map();
   const products = await Product.find(
     { skuCode: { $in: skus } },
-    'skuCode brand prices',
+    // `msilCode` rides along with the prices rather than costing a second
+    // round trip: the quote shows it beside each line, and the row's own copy
+    // is a snapshot that an Inventory Master edit leaves behind. See
+    // utils/msilResolver.js.
+    'skuCode brand prices msilCode',
   ).lean();
-  return new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.prices || {}]));
+  const book = new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.prices || {}]));
+  /*
+   * Hung off the Map rather than changing the return shape: `priceBookFor` has
+   * two callers and both want a Map of prices they can `.get()`, and only one
+   * of them wants the codes. Widening the contract for one caller would have
+   * meant destructuring at both and renaming through the file for no gain.
+   * Non-enumerable so the extra never shows up in a spread or a serialisation
+   * of the book.
+   */
+  Object.defineProperty(book, 'msilCodes', {
+    value: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.msilCode || null])),
+  });
+  return book;
 };
 
 /**
@@ -73,7 +89,13 @@ export const quoteBooking = async (rows) => {
     return {
       id: row._id,
       skuCode: row.skuCode,
-      msilCode: row.msilCode || null,
+      // The master's current code. `has()` not `??`, so a code an admin has
+      // CLEARED reads as cleared rather than falling back to the stamp.
+      msilCode: (() => {
+        const key = boxKey(row.skuCode, row.brand);
+        const m = book.msilCodes;
+        return m?.has(key) ? m.get(key) : (row.msilCode || null);
+      })(),
       brand: row.brand,
       boxNo: row.boxNo || null,
       quantity,

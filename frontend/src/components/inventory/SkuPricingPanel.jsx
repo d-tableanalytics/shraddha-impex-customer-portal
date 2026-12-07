@@ -182,7 +182,8 @@ export const SkuPricingPanel = ({ skuCode, brand, onClose, onDone, onBusyChange 
       <p className="text-[11px] text-slate-400">
         INR per piece. Bookings already priced keep the rate they were given, through to the
         PO. The new figure applies to bookings priced from now on. Stock is not affected.
-        Recorded against your name.
+        Every change is filed on the SKU Activity Log with the old figure, the new one,
+        your name and the time.
       </p>
 
       <div className="flex justify-end gap-2">

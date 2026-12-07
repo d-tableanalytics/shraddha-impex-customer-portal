@@ -28,6 +28,7 @@ const { Product, ProductKoken, ProductBIX } = await import('../models/Product.js
 const { default: StockMovement } = await import('../models/StockMovement.js');
 const { default: AuditLog } = await import('../models/AuditLog.js');
 const { default: ImportError } = await import('../models/ImportError.js');
+const { default: SkuPriceChange } = await import('../models/SkuPriceChange.js');
 const { parsePricePatch, updateSkuPricing, getSkuPricing } = await import('../modules/inventory/skuPricing.service.js');
 const { createImportJob, confirmJob, getJob } = await import('../modules/inventory/import.service.js');
 const { preview, errors: errorsHandler } = await import('../modules/inventory/import.controller.js');
@@ -201,6 +202,29 @@ describe('SKU Pricing import', () => {
     assert.equal(done.status, 'Completed');
     assert.equal(done.successfulRows, 1);
     assert.equal(await AuditLog.countDocuments({ action: 'SKU Pricing Imported' }), 0);
+    // Nothing changed, so there is nothing to have a history of either.
+    assert.equal(await SkuPriceChange.countDocuments(), 0);
+  });
+
+  /**
+   * An imported price is as much a price change as a typed one, and the
+   * Activity Log has to be able to say what it replaced. The import is the path
+   * that changes the most figures at once, so it is the one where a missing
+   * before-value would cost the most.
+   */
+  test('an imported change records its before and after, and says it came from the import', async () => {
+    const job = await stage([['K-1', '', '', '', '110', '', '']]);
+    const done = await runToEnd(job.jobId);
+    assert.equal(done.successfulRows, 1);
+
+    const rows = await SkuPriceChange.find({ skuCode: 'K-1' }).lean();
+    assert.equal(rows.length, 1, 'only the tier the row actually changed');
+    assert.equal(rows[0].tier, 'trader');
+    assert.equal(rows[0].previousPrice, 100);
+    assert.equal(rows[0].newPrice, 110);
+    assert.equal(rows[0].source, 'sku-pricing-import');
+    assert.equal(rows[0].jobId, job.jobId);
+    assert.equal(String(rows[0].user), String(ADMIN._id));
   });
 
   // Warehouse User holds VIEW_INVENTORY and no pricing permission — the role

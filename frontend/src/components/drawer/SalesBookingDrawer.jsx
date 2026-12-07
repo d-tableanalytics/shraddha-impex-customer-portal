@@ -333,6 +333,51 @@ export const SalesBookingDrawer = () => {
    */
   const appendedStandaloneRows = standaloneIndent ? [] : standaloneRows;
 
+  /**
+   * HOW WIDE THE SKU COLUMN HAS TO BE — MEASURED FROM THE CODES ON THIS BOOKING.
+   *
+   * No single fixed floor is right for both bookings. 140px holds "SKU-BOOKED"
+   * with room over and cuts "165BM.80-10X12" off mid-code; a floor wide enough
+   * for the long one spends a fifth of the row on empty box for every booking
+   * that has none. The column is the only one whose content varies in length
+   * by a factor of two, so it is the only one worth measuring.
+   *
+   * This is a MINIMUM, not a width. The table is `table-layout: auto`, so when
+   * the row has slack the `w-[30%]` hint still hands the column more than this.
+   * It binds only when all eight columns are present and squeezed — which is
+   * exactly the case in which a long code used to be clipped at the panel edge.
+   *
+   * The arithmetic, in the order the pixels are spent:
+   *     8.4px  per character of `font-mono` at `text-sm` (14px) in Chrome. The
+   *            picker is set in mono (see `compact` on ProductSearchDropdown)
+   *            precisely so this number exists — a proportional face has no
+   *            per-character width to size a column from.
+   *    + 24px  the cell's own `px-3`.
+   *    + 40px  the field's chrome: 2px of border, `pl-2.5`, and the `pr-7` held
+   *            clear for the search spinner.
+   *
+   * CAPPED AT 192px, and the cap is a BUDGET, not taste. The row has ~846px
+   * (see the column note in the table head) and the other seven columns will
+   * not go below ~647px of it. Asking for more than the difference does not
+   * widen the table — the panel is `overflow-hidden` — it pushes the Remove
+   * column off the edge instead, which is the worse fault of the two. Past the
+   * cap the field scrolls and `title` still carries the whole string: nothing
+   * is ever cut with an ellipsis, so no character goes silently missing.
+   *
+   * Both halves of the table are measured. The standalone rows share these
+   * columns and their codes are no shorter.
+   */
+  const SKU_COL_FLOOR = 140;
+  const SKU_COL_CAP = 192;
+  const skuColumnMinWidth = (() => {
+    const longest = [...draft, ...appendedStandaloneRows].reduce(
+      (n, l) => Math.max(n, String(l?.skuCode ?? "").length),
+      0,
+    );
+    if (!longest) return SKU_COL_FLOOR;
+    return Math.min(SKU_COL_CAP, Math.max(SKU_COL_FLOOR, Math.ceil(longest * 8.4) + 64));
+  })();
+
   const dirty =
     JSON.stringify(draft.map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity }))) !==
     JSON.stringify(toDraft(selected).map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity })));
@@ -1325,10 +1370,13 @@ export const SalesBookingDrawer = () => {
                           compares against a paper PO, so they get the room.
                           Quantity needs only a few digits and Box No a short
                           code, so the width comes from there rather than from
-                          squeezing the codes. `min-w` on the SKU header stops
-                          a table-layout:auto column collapsing when every
-                          visible code happens to be short - which is how the
-                          long ones ended up truncated in the first place.
+                          squeezing the codes. The SKU floor is not a constant
+                          but is measured off the codes actually on the booking
+                          - see `skuColumnMinWidth` above, which is where the
+                          reasoning for the figure lives. A fixed floor is what
+                          let a table-layout:auto column collapse to the width
+                          of the short codes and clip the long ones, which is
+                          how they ended up truncated in the first place.
 
                           EVERY HEADING IS `whitespace-nowrap`, AND THE WHOLE
                           ROW HAS TO FIT IN 846px.
@@ -1357,10 +1405,15 @@ export const SalesBookingDrawer = () => {
                           code, a dispatch date, the Price column's two lines -
                           and on padding, which is the part that is easy to miss:
                           at `px-5` the eight columns spent 320px, more than a
-                          third of the row, on empty margin. Tightening the
-                          dense columns to `px-3` (and SKU to `px-4`) bought
-                          back ~100px without costing a single character, which
-                          is why the figures below can stay data-safe.
+                          third of the row, on empty margin. Tightening every
+                          column to `px-3` bought back ~110px without costing a
+                          single character, which is why the figures below can
+                          stay data-safe. SKU held `px-4` until the picker in it
+                          was made compact; the field's own border and inset
+                          already set its text in from the column edge, so the
+                          extra 8px was inset on top of inset - and it was being
+                          charged to the one column whose content is the thing
+                          the desk has to read in full.
 
                           Header and body padding are changed TOGETHER. The
                           column width is shared, so a header at px-3 over a
@@ -1368,7 +1421,12 @@ export const SalesBookingDrawer = () => {
                           the two rows' text at different insets, and the column
                           reads as crooked.
                           */}
-                      <th className="px-4 py-3 w-[30%] min-w-[140px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">SKU / Product</th>
+                      <th
+                        style={{ minWidth: skuColumnMinWidth }}
+                        className="px-3 py-3 w-[30%] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]"
+                      >
+                        SKU / Product
+                      </th>
                       <th className="px-3 py-3 w-[20%] min-w-[124px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">MSIL Code</th>
                       {showBoxNo && <th className="px-3 py-3 w-[88px] min-w-[88px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Box No</th>}
                       <th className="px-3 py-3 text-center w-[84px] min-w-[84px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Quantity</th>
@@ -1458,10 +1516,15 @@ export const SalesBookingDrawer = () => {
                             </div>
                           </td>
                         )}
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-3">
                           {editable ? (
                             <ProductSearchDropdown
                               value={line.skuCode}
+                              /* Table sizing: no magnifier, mono text, and the
+                                 inset cut to what the spinner needs. The column
+                                 floor above is measured against exactly that
+                                 geometry, so the two have to change together. */
+                              compact
                               placeholder="Search SKU…"
                               onChange={(p) =>
                                 // Box number follows the SKU, so picking a
@@ -1689,7 +1752,7 @@ export const SalesBookingDrawer = () => {
                         data-testid="all-bookings-standalone-row"
                       >
                         {mayReorder && <td className="px-2 py-3" />}
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-3">
                           <CodeValue value={line.skuCode} />
                           <div className="mt-1 text-slate-600">
                             {line.productName || (

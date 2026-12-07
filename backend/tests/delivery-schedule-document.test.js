@@ -239,7 +239,11 @@ describe('the dispatch figures', () => {
     const doc = await buildBookingScheduleDoc(ORDER_ID);
     // `dispatched` now tracks `qty`, because every line reports the quantity it
     // commits rather than the quantity that has physically left.
-    assert.deepEqual(doc.totals, { qty: 52, dispatched: 52 });
+    //
+    // `indentQty` is 0 and is reported SEPARATELY rather than folded into
+    // `qty`: this booking has no open indent, and even when one exists its
+    // units must not be added to the quantity the purchase order commits.
+    assert.deepEqual(doc.totals, { qty: 52, dispatched: 52, indentQty: 0 });
   });
 
   test('a cancelled line is left off entirely — nobody is sending those goods', async () => {

@@ -117,10 +117,20 @@ export const signedQty = (value) => {
  */
 export const isSigned = (balanceKind) => balanceKind === "onHand";
 
-/** The quantity as it should be printed, signed only where a sign is honest. */
-export const quantityText = (value, balanceKind) => (
-  isSigned(balanceKind) ? signedQty(value) : fmtQty(Math.abs(Number(value) || 0))
-);
+/**
+ * The quantity as it should be printed, signed only where a sign is honest.
+ *
+ * NO QUANTITY IS NOT A QUANTITY OF ZERO. Some activities genuinely have no
+ * count to show — a price change, and any audit row whose entry recorded no
+ * figure — and `Number(null) || 0` turned every one of them into a bold "0",
+ * which on a stock screen reads as a real measurement that happened to be
+ * none. An em dash says the column does not apply, which is the truth. The
+ * signed branch has always said this; the unsigned one now agrees.
+ */
+export const quantityText = (value, balanceKind) => {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  return isSigned(balanceKind) ? signedQty(value) : fmtQty(Math.abs(Number(value)));
+};
 
 export const fmtQty = (value) =>
   value === null || value === undefined ? "—" : Number(value).toLocaleString("en-IN");

@@ -39,6 +39,18 @@ describe("only physical stock carries a sign", () => {
     expect(quantityText(30, null)).toBe("30");
   });
 
+  test("an activity with no quantity at all shows an em dash, not 0", () => {
+    // A price change moves no units; neither does an audit entry that recorded
+    // no figure. A bold 0 in the Quantity column reads as a measurement.
+    expect(quantityText(null, null)).toBe("—");
+    expect(quantityText(undefined, null)).toBe("—");
+    expect(quantityText(null, "onHand")).toBe("—");
+  });
+
+  test("a genuine zero is still printed as 0", () => {
+    expect(quantityText(0, null)).toBe("0");
+  });
+
   test("the rule itself", () => {
     expect(isSigned("onHand")).toBe(true);
     expect(isSigned("booked")).toBe(false);

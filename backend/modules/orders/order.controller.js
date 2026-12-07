@@ -37,6 +37,7 @@ import { bookingStatusOf, stageLabel, stageIndex } from '../../utils/bookingLife
 import User from '../../models/User.js';
 import { QTY_EDIT_ACTIONS } from '../sales/sales.controller.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
+import { stampCurrentMsil } from '../../utils/msilResolver.js';
 
 // Pass `user` to restrict the lookup to that user's permitted brands, so a
 // product they cannot access resolves to null instead of being orderable by id.
@@ -164,7 +165,17 @@ export const getOrders = async (req, res, next) => {
     // bookings, and a hidden column is still in the response.
     // Box number and pricing are both stripped for readers who may not have
     // them, in that order, so a customer's own bookings arrive without either.
-    const visible = withPricingVisibility(withBoxNoVisibility(orders, req.user), req.user);
+    /*
+     * The MSIL code is re-read from the Inventory Master before the rows go
+     * out. Each row carries the code the SKU answered to when it was booked,
+     * and that code is EDITABLE — see utils/msilResolver.js. Booking History on
+     * both portals is an operational view, so it shows the code as it stands
+     * now; the audit trail and the ledger keep what was said at the time.
+     * One batched query for the whole page.
+     */
+    const visible = await stampCurrentMsil(
+      withPricingVisibility(withBoxNoVisibility(orders, req.user), req.user),
+    );
     /*
      * The booking quantity split — total / allocated / pending indent — comes
      * from the SERVER, on every booking in the list.
@@ -213,10 +224,11 @@ export const getOrderById = async (req, res, next) => {
       }
     }
     await attachCustomerDetails([order]);
-    res.status(200).json({
-      success: true,
-      data: withPricingVisibility(withBoxNoVisibility(order, req.user), req.user),
-    });
+    // Same live re-read as the list above.
+    const [visible] = await stampCurrentMsil([
+      withPricingVisibility(withBoxNoVisibility(order, req.user), req.user),
+    ]);
+    res.status(200).json({ success: true, data: visible });
   } catch (error) {
     next(error);
   }

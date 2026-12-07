@@ -34,18 +34,27 @@ import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { sendBookingStatusMail } from '../../utils/bookingStatusMail.js';
 import { creatorEmails } from '../../utils/bookingRecipients.js';
+import { currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 import { buildBookingJourney, journeyTablesHtml } from '../../utils/bookingJourney.js';
 import {
   bookingStatusOf, stageOf, stageLabel, isNotifiableStage, normalizeStatus,
 } from '../../utils/bookingLifecycle.js';
 
 /** The customer fields the email body and the log need. Never the password. */
-const CUSTOMER_FIELDS = 'email user company customerCategory preferences bookingCcEmails role';
+const CUSTOMER_FIELDS = 'email user company customerName customerCategory preferences bookingCcEmails role';
 
-const lineSummary = (rows = []) =>
+/**
+ * The lines for the status mail.
+ *
+ * `msil` is the map from currentMsilCodes(): a status mail is a NEWLY sent
+ * document, so it quotes the code the Inventory Master holds now rather than
+ * the one stamped on the row when it was booked. Omitting the map falls back
+ * to the stamp, which is the pre-existing behaviour.
+ */
+const lineSummary = (rows = [], msil = null) =>
   rows.map((r) => ({
     skuCode: r.skuCode,
-    msilCode: r.msilCode || null,
+    msilCode: resolveMsil(msil, r),
     quantity: r.confirmedQty ?? r.requestedQty ?? 0,
   }));
 
@@ -129,7 +138,7 @@ const notifyCustomer = async ({ event, orderId, status, previousStatus, rows, ch
     previousStatus,
     changedAt,
     poNumber: rows[0]?.poNumber,
-    lines: lineSummary(rows),
+    lines: lineSummary(rows, await currentMsilCodes(rows)),
     journeyHtml,
     // The staff member who placed the booking for the customer, if the desk did.
     extraCc: creatorEmails(rows),
