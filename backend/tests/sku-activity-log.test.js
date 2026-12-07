@@ -291,6 +291,50 @@ describe('an indent', () => {
     assert.equal(raised.quantity, 20, 'the indent should be the remainder');
   });
 
+  /**
+   * The CONVERSION, not just the raising.
+   *
+   * "Record all indent-to-booking conversions in the Activity Log" — this is
+   * the end-to-end proof of it, through the real routes: a short booking
+   * raises an indent, stock arrives through Update Stock, the FIFO pass
+   * converts the indent, and the log has to carry that as its own record,
+   * distinct from the arrival that caused it and from the original booking.
+   *
+   * Nothing new is written for it: the conversion already reserves stock with
+   * the workflow `indent-allocation`, which the log names. The test exists
+   * because that chain is three modules long and nothing else asserts it.
+   */
+  test('converting an indent into booked stock is recorded, and named', async () => {
+    await product('SKU-A');
+    await adjust('SKU-A', 10);
+    await book('SKU-A', 30);          // 10 confirmed, 20 on indent
+
+    const indent = await Reservation.findOne({ skuCode: 'SKU-A' }).lean();
+    assert.equal(indent.quantity, 20);
+
+    // The rest arrives. The arriving stock is what converts the indent.
+    await adjust('SKU-A', 20);
+
+    const { data } = await activity('SKU-A');
+    const converted = data.find((r) => r.action === 'Indent stock allocated');
+    assert.ok(
+      converted,
+      `no conversion row in ${JSON.stringify(data.map((r) => [r.activityType, r.action]))}`,
+    );
+    assert.equal(converted.quantity, 20, 'the units that came off the indent');
+    assert.equal(converted.activityType, 'BOOKING_CONFIRMED');
+
+    // It is its own record: the arrival that caused it is still there as a
+    // separate STOCK_IN row, and the original indent is still on the log.
+    assert.ok(data.some((r) => r.direction === 'in' && r.quantity === 20));
+    assert.equal(ofType(data, 'INDENT_RAISED').length, 1);
+
+    // And the indent really did convert, so the log is not describing a
+    // movement that never reached the booking.
+    const after = await Reservation.findById(indent._id).lean();
+    assert.equal(after.status, 'Confirmed');
+  });
+
   test('a booking still awaiting confirmation is Booking Pending, not an indent', async () => {
     await product('SKU-A', 100);
     const p = await Product.findOne({ skuCode: 'SKU-A' }).lean();

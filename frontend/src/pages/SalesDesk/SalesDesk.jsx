@@ -16,6 +16,8 @@ import { salesApi } from "../../services/sales";
 import { useUserStore } from "../../store/userStore";
 import { canUseSalesDesk } from "../../utils/permissions";
 import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf } from "../../utils/bookingParty";
+import { onIndentConverted } from "../../services/socketService";
+import { invalidateBookingData } from "../../store/invalidation";
 import toast from "react-hot-toast";
 
 // `count` reads the matching figure out of meta, so each tab shows its own
@@ -49,6 +51,35 @@ export const SalesDesk = () => {
   useEffect(() => {
     ensureBookings();
   }, [ensureBookings]);
+
+  /**
+   * KEEP THE LIST IN STEP WITH CONVERSIONS MADE ELSEWHERE.
+   *
+   * An indent becomes a booking without anyone touching this screen: stock
+   * arrives and the FIFO pass converts it, or the Import Team assigns it on
+   * Indent Stock Assignment. Both change what this table should say — booked
+   * quantities, the pending-indent figures, and sometimes a booking that did
+   * not exist a moment ago (an indent whose own booking was gone is converted
+   * into a new one). The stale marker alone could not do it: it sets
+   * `fetchedAt` to 0, which is only read on the NEXT visit, so a desk left open
+   * went on showing the position from before the conversion indefinitely.
+   *
+   * `invalidateBookingData` as well as the re-read, because the same conversion
+   * moved the indent queue, Upcoming Stock, the dashboard tiles and the
+   * booking's history, each of which caches its own copy.
+   *
+   * Throttled (the default): one arriving shipment converts many indents, and
+   * each announces itself. The list is refetched whole, so collapsing a burst
+   * into one re-read loses nothing. The drawer subscribes separately and
+   * unthrottled — it has to recognise ITS booking in every payload.
+   */
+  useEffect(() => {
+    if (!canUseSalesDesk(user)) return undefined;
+    return onIndentConverted(() => {
+      invalidateBookingData();
+      useSalesStore.getState().fetchBookings();
+    });
+  }, [user]);
 
   /**
    * `?booking=<orderId>` opens that booking; with `&editDetails=1` its Edit

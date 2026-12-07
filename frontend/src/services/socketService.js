@@ -90,6 +90,33 @@ export const onUpcomingUpdated = (handler, { throttleMs = STOCK_REFRESH_THROTTLE
   };
 };
 
+/**
+ * An open indent became booked stock — the FIFO pass when stock arrived, Indent
+ * Stock Assignment, a reassignment, or the Sales Desk's own Convert.
+ *
+ * The handler is given { orderId, created, skuCodes, lines: [{ skuCode,
+ * quantity, remaining, indentNumber }] }. `remaining` is what the indent still
+ * waits for, so a partial conversion is recognisable without a second request.
+ * The payload is a HINT, not data to render: a listener re-reads the booking,
+ * which is what keeps the quantities, the indent remainder and the pick list
+ * derived from them in step with the server rather than with this message.
+ *
+ * Only the booking desk receives it (server.js routes booking events to the
+ * desk room), so a customer's browser never sees another customer's order id.
+ *
+ * Throttled like stock events: one arriving shipment converts many indents, and
+ * each conversion announces itself. Returns an unsubscribe function.
+ */
+export const onIndentConverted = (handler, { throttleMs = STOCK_REFRESH_THROTTLE_MS } = {}) => {
+  const s = socket || initSocket();
+  const listener = throttleMs > 0 ? throttleTrailing(handler, throttleMs) : handler;
+  s.on('indent:converted', listener);
+  return () => {
+    s.off('indent:converted', listener);
+    listener.cancel?.();
+  };
+};
+
 export const onStockUpdated = (handler, { throttleMs = STOCK_REFRESH_THROTTLE_MS } = {}) => {
   const s = socket || initSocket();
   const listener = throttleMs > 0 ? throttleTrailing(handler, throttleMs) : handler;

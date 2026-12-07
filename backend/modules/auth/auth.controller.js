@@ -26,6 +26,17 @@ import {
   MAX_REFRESH_SESSIONS,
 } from '../../utils/tokens.js';
 import { recordAudit } from '../../utils/auditLog.js';
+import { sendEmail } from '../../utils/mailer.js';
+import {
+  issueOtp,
+  consumeOtp,
+  clearOtps,
+  otpEmailBody,
+  OTP_EMAIL_SUBJECT,
+  OTP_LENGTH,
+  OTP_TTL_MS,
+  OTP_RESEND_COOLDOWN_MS,
+} from '../../utils/loginOtp.js';
 import { createHash } from 'node:crypto';
 import { AUDIT_ACTIONS } from '../../shared/constants/hrms.js';
 // The portal's authorization payload for /auth/me. `jwt` and `bcrypt` are NOT
@@ -232,6 +243,219 @@ export const login = async (req, res, next) => {
         // Unchanged key and position: the existing frontend reads data.token.
         token,
         // Additive, so a client can refresh before expiry rather than after a 401.
+        expiresInMs: accessTokenExpiresInMs(),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * ===========================================================================
+ * EMAIL ONE-TIME-CODE SIGN-IN
+ * ===========================================================================
+ *
+ * A SECOND WAY TO PROVE WHO YOU ARE, AND NOTHING ELSE.
+ *
+ * Everything downstream of proving it is shared with the password login, by
+ * calling the same functions rather than by repeating them:
+ *
+ *   the account-status gate   `user.status !== 'Active'` — and it is applied
+ *                             TWICE, once before a code is mailed and again
+ *                             before a session is issued, because an account
+ *                             can be switched off in the ten minutes between.
+ *   the session               `issueSession`, so cookies, rotation, the device
+ *                             list and the session cap behave identically.
+ *   the response              the same body and the same keys, so the client's
+ *                             post-login path does not fork.
+ *   the audit trail           the same actions, with the method in the remark.
+ *
+ * Roles and permissions are not touched at all: they are read from the account
+ * on `/auth/me` and on every request through `protect`, exactly as before. How
+ * someone signed in is not an input to what they may do — and must not become
+ * one, or there would be two authorisation models to keep in step.
+ *
+ * ON DISCLOSURE. These endpoints say "that account does not exist" and "that
+ * account is suspended" in the same words the password login has always used.
+ * That does tell an outsider whether an address is registered. It is a
+ * deliberate match rather than an oversight: the password endpoint beside it
+ * already answers the same question, so nothing new is revealed, and in a
+ * portal where accounts are created by an administrator, "contact your
+ * administrator" is the only message a locked-out person can act on. If that
+ * trade is ever revisited it has to be revisited for both, together.
+ */
+
+/**
+ * POST /auth/otp/request   { email }
+ *
+ * Mails a code. Answering 200 is not a claim that mail was delivered — only
+ * that a code now exists and was handed to the mailer.
+ */
+export const requestLoginOtp = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email ?? '').toLowerCase().trim();
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Please provide your email address.' });
+    }
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      // Same two answers, in the same order, as the password login.
+      const archived = await ArchivedUser.findOne({ email });
+      if (archived) {
+        return res.status(403).json({
+          success: false,
+          message: 'Your account has been suspended. Please contact your administrator.',
+        });
+      }
+      return res.status(401).json({
+        success: false,
+        message: 'User is not registered. Please contact your administrator.',
+      });
+    }
+
+    // Before the code is minted, never mind mailed. An inactive account must
+    // not be sent something that looks like a way back in.
+    if (user.status !== 'Active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account is inactive. Please contact your administrator.',
+      });
+    }
+
+    const issued = await issueOtp({ email, user, req });
+    if (issued.cooldownMs) {
+      return res.status(429).json({
+        success: false,
+        code: 'OTP_COOLDOWN',
+        message: `Please wait ${Math.ceil(issued.cooldownMs / 1000)} seconds before asking for another code.`,
+        retryInMs: issued.cooldownMs,
+      });
+    }
+
+    /*
+     * A MAILER FAILURE IS A FAILED REQUEST, and the code is thrown away with
+     * it. Reporting success on an unsent code strands the person on a screen
+     * asking for digits that are not coming, and — because only the newest code
+     * works — their next attempt would be refused by the resend cooldown for a
+     * code they never received.
+     */
+    const sent = await sendEmail(
+      user.email,
+      OTP_EMAIL_SUBJECT,
+      otpEmailBody({ code: issued.code, name: user.user || null }),
+    );
+
+    if (!sent) {
+      await clearOtps(email);
+      await recordAudit(
+        { _id: user._id }, AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+        'Sign-in code could not be emailed', req,
+      );
+      return res.status(502).json({
+        success: false,
+        message: 'We could not send the code right now. Please try again, or sign in with your password.',
+      });
+    }
+
+    await recordAudit({ _id: user._id }, AUDIT_ACTIONS.AUTH_LOGIN, 'Sign-in code requested', req);
+
+    res.status(200).json({
+      success: true,
+      message: `We have emailed a ${OTP_LENGTH}-digit code to ${user.email}.`,
+      data: {
+        // Echoed back so the screen can run its own countdown rather than
+        // hard-coding a policy that lives on the server.
+        email: user.email,
+        length: OTP_LENGTH,
+        expiresInMs: OTP_TTL_MS,
+        resendInMs: OTP_RESEND_COOLDOWN_MS,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /auth/otp/verify   { email, code }
+ *
+ * Spends the code and, if it was right, signs the person in.
+ */
+export const verifyLoginOtp = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email ?? '').toLowerCase().trim();
+    const code = String(req.body?.code ?? '').trim();
+
+    if (!email || !code) {
+      return res.status(400).json({ success: false, message: 'Please provide your email address and the code.' });
+    }
+
+    const result = await consumeOtp({ email, code });
+
+    if (!result.ok) {
+      const user = await User.findOne({ email }).select('_id');
+      if (user) {
+        await recordAudit(
+          { _id: user._id }, AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+          `Sign-in code rejected (${result.reason})`, req,
+        );
+      }
+
+      const message = {
+        NO_CODE: 'That code is no longer valid. Please request a new one.',
+        EXPIRED: 'That code has expired. Please request a new one.',
+        LOCKED: 'Too many incorrect attempts. Please request a new code.',
+        WRONG: result.remaining === 1
+          ? 'Incorrect code. You have 1 attempt left before you need a new code.'
+          : `Incorrect code. You have ${result.remaining} attempts left.`,
+      }[result.reason] ?? 'That code could not be verified.';
+
+      // 410 for a code that is finished, 401 for one that was simply wrong —
+      // so the screen knows whether to offer "Resend" or another go.
+      const status = result.reason === 'WRONG' ? 401 : 410;
+      return res.status(status).json({ success: false, code: result.reason, message });
+    }
+
+    /*
+     * THE ACCOUNT IS RE-READ HERE, AFTER THE CODE IS SPENT.
+     *
+     * Up to ten minutes passed since the code was issued, and an administrator
+     * may have used them to deactivate or suspend this account. Trusting the
+     * check made at request time would make an OTP a ten-minute window in which
+     * switching an account off does not take effect.
+     *
+     * The code is already spent at this point, which is the right order: a
+     * refusal here must not hand back a code that still works.
+     */
+    const user = await User.findById(result.record.user);
+    if (!user) {
+      const { code: denialCode, message } = await denialForMissingUser(ArchivedUser, result.record.user);
+      return res.status(401).json({ success: false, code: denialCode, message });
+    }
+    if (user.status !== 'Active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account is inactive. Please contact your administrator.',
+      });
+    }
+
+    const token = await issueSession(res, user, req);
+
+    await User.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
+    await recordAudit({ _id: user._id }, AUDIT_ACTIONS.AUTH_LOGIN, 'Signed in with an email code', req);
+
+    // Byte-for-byte the password login's body: the client stores `data.token`
+    // and calls /auth/me, and must not need to know which door it came through.
+    res.status(200).json({
+      success: true,
+      data: {
+        _id: user._id,
+        name: user.user || user.email,
+        email: user.email,
+        role: user.role,
+        token,
         expiresInMs: accessTokenExpiresInMs(),
       },
     });

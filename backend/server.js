@@ -145,6 +145,42 @@ onEvent(EVENTS.NOTIFICATION_CREATED, ({ notifications, title, message, severity,
   }
 });
 
+/**
+ * Indent → booking bridge.
+ *
+ * An indent becomes booked stock on four paths (the automatic FIFO pass, Indent
+ * Stock Assignment, a reassignment, and the Sales Desk's Convert), and until
+ * this bridge existed none of them told a single open screen. The Sales Desk
+ * went on showing the indent as pending, and the booking's quantities and its
+ * pick list stayed as they were, until someone reloaded the page.
+ *
+ * TWO broadcasts, because two different audiences are now wrong:
+ *
+ *   indent:converted         the booking changed — its lines, its indent
+ *                            remainder and the pick list derived from them.
+ *                            Booking data, so the wrapper above keeps it to
+ *                            the desk room.
+ *   inventory:stock-updated  the conversion reserved stock, so every free
+ *                            figure on screen moved. The existing event, so
+ *                            Inventory Master and the catalogue need no new
+ *                            listener; `source` says what moved it. Goes to
+ *                            signed-in users, as stock events always have.
+ *
+ * Here rather than in the service for the reason the alert bridge above is
+ * here: `io` is created in this file, and the service must stay free of it.
+ */
+onEvent(EVENTS.INDENT_CONVERTED, (payload) => {
+  io.emit('indent:converted', payload);
+  if (payload?.skuCodes?.length) {
+    io.emit('inventory:stock-updated', {
+      skuCodes: payload.skuCodes,
+      count: payload.skuCodes.length,
+      source: 'indent-conversion',
+      orderId: payload.orderId,
+    });
+  }
+});
+
 // Start Application
 const startServer = async () => {
   await connectDatabase();

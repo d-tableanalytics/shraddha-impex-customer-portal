@@ -33,6 +33,8 @@ import { stageLabel, normalizeStatus } from "../../constants/bookingLifecycle";
 import { formatRupees, withGstParts, GST_LABEL, MANUAL_PRICE_TYPE, asPrice } from "../../constants/pricing";
 import { formatDisplayDate } from "../../utils/dateValue";
 import { isMultipleOf } from "../../utils/moq";
+import { onIndentConverted } from "../../services/socketService";
+import { invalidateBookingData } from "../../store/invalidation";
 
 // Local editable copy of the booking's lines. `id` present = existing row.
 //
@@ -97,6 +99,11 @@ export const SalesBookingDrawer = () => {
   const mayDecideIndent = hasPermission(user, PERMISSIONS.ASSIGN_INDENT_STOCK);
   const fetchBookings = useSalesStore((s) => s.fetchBookings);
   const refreshAfterSupplyChange = async () => {
+    // A Convert here turns indent units into booked ones, which is a change to
+    // the booking AND to the indent queue, Upcoming Stock, the dashboard tiles
+    // and this booking's history. Those read from their own caches; without
+    // this they kept serving the position from before the conversion.
+    invalidateBookingData();
     await reloadSelected();
     await fetchBookings?.();
   };
@@ -186,6 +193,84 @@ export const SalesBookingDrawer = () => {
     }
     useSalesStore.setState({ detailsIntent: null });
   }, [detailsIntent, selected?.orderId, user]);
+
+  /**
+   * ─────────────────────────────────────────────────────────────────────────
+   * LIVE: AN INDENT OF THIS BOOKING WAS CONVERTED SOMEWHERE ELSE
+   * ─────────────────────────────────────────────────────────────────────────
+   *
+   * Stock arriving converts waiting indents by itself, and the Indent Stock
+   * Assignment screen converts them by hand — neither of which this drawer is
+   * party to. Until now the desk went on showing the old booked figure, the old
+   * pending indent, and a pick list derived from both, until somebody reloaded
+   * the page.
+   *
+   * The server announces it (`indent:converted`, booking desk only). Everything
+   * on this screen is derived from `selected`, so RE-READING THE BOOKING is the
+   * whole fix: the line quantities, the Indents table, Successfully Booked, the
+   * allocations and the pick list all come back in step in one request. Nothing
+   * is patched in from the payload — a message is a hint that the server has
+   * moved on, never a substitute for asking it what to.
+   *
+   * WHY IT IS NOT ALWAYS IMMEDIATE. Replacing `selected` resets the draft and
+   * closes whatever is open (the effect above), so an unguarded re-read would
+   * throw away half-typed line edits or prices, or shut a pick list mid-print,
+   * the moment an unrelated shipment landed. So the re-read waits for the
+   * drawer to be idle, and until then `liveStale` puts a notice at the top with
+   * a button — the user decides when to lose nothing.
+   *
+   * Unthrottled on purpose, unlike the list's subscription: one arriving
+   * shipment converts many indents, and a throttle keeps only the LAST payload
+   * of a burst — which may well be another customer's booking, leaving this one
+   * silently stale. Comparing an order id costs nothing, and the re-read it
+   * leads to is guarded by `syncing` below.
+   */
+  const [liveStale, setLiveStale] = useState(false);
+  const syncing = useRef(false);
+  useEffect(() => {
+    const orderId = selected?.orderId;
+    if (!orderId) return undefined;
+    return onIndentConverted((payload) => {
+      if (payload?.orderId === orderId) setLiveStale(true);
+    }, { throttleMs: 0 });
+  }, [selected?.orderId]);
+
+  /**
+   * Unsaved line edits. Hoisted above the early return so the live re-read
+   * below can refuse to throw them away; the Save/Discard buttons read the
+   * same const further down.
+   */
+  const dirty =
+    JSON.stringify(draft.map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity }))) !==
+    JSON.stringify(toDraft(selected).map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity })));
+
+  /**
+   * When a live re-read may replace the booking under the user.
+   *
+   * Everything here is something the `[selected]` effect would discard or
+   * close. `manualPrices` is read raw rather than through `manualDirty` (which
+   * is computed after the early return): any typed rate at all blocks the
+   * re-read, which is the conservative side of that difference.
+   */
+  const safeToSync = !dirty
+    && Object.keys(manualPrices).length === 0
+    && !saving
+    && !showModal && !showPicklist && !showPoBox
+    && !editingDetails && !repricing
+    && !allocationDoc && !allocationToCancel && !confirmCancel;
+
+  useEffect(() => {
+    if (!liveStale || !safeToSync || syncing.current) return;
+    syncing.current = true;
+    // Cleared BEFORE the request, not after: a second conversion landing while
+    // this one is in flight must leave the flag set so it is read again, rather
+    // than be wiped by this call's completion.
+    setLiveStale(false);
+    // Only this booking is re-read here. The desk around it listens for the
+    // same event and marks the other caches stale (SalesDesk.jsx), so doing it
+    // again would be a second round of refetches for one conversion.
+    Promise.resolve(reloadSelected()).finally(() => { syncing.current = false; });
+  }, [liveStale, safeToSync, reloadSelected]);
 
   if (!selected) return null;
 
@@ -377,10 +462,6 @@ export const SalesBookingDrawer = () => {
     if (!longest) return SKU_COL_FLOOR;
     return Math.min(SKU_COL_CAP, Math.max(SKU_COL_FLOOR, Math.ceil(longest * 8.4) + 64));
   })();
-
-  const dirty =
-    JSON.stringify(draft.map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity }))) !==
-    JSON.stringify(toDraft(selected).map(({ id, skuCode, quantity }) => ({ id: id || null, skuCode, quantity })));
 
   const setLine = (idx, patch) =>
     setDraft((d) => d.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
@@ -785,6 +866,35 @@ export const SalesBookingDrawer = () => {
               rather than missing. `space-y-6` gives the same rhythm with every
               child at its natural height, and the scroller does the rest. */}
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
+            {/* An indent of this booking was converted elsewhere while
+                something here was open or unsaved, so the re-read is waiting
+                rather than discarding that work. See the `liveStale` note
+                above: the figures on screen — and the pick list built from
+                them — are the ones from before the conversion until this is
+                taken. */}
+            {liveStale && (
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-sky-200 bg-sky-50">
+                <RotateCcw size={18} className="text-sky-600 mt-0.5 shrink-0" />
+                <div className="text-sm text-sky-900 flex-1">
+                  <p className="font-bold">Stock was allocated to this booking&rsquo;s indent.</p>
+                  <p className="text-sky-800 mt-0.5">
+                    The booked and pending quantities below, and the pick list, are from before that.
+                    Refreshing replaces what is on screen, so it is waiting until you are ready.
+                  </p>
+                </div>
+                <ERPButton
+                  variant="outline"
+                  size="sm"
+                  // Invalidates here, unlike the automatic path above: this
+                  // is taken minutes later, long after the desk's own
+                  // throttled refresh for that event has been and gone.
+                  onClick={() => { setLiveStale(false); invalidateBookingData(); reloadSelected(); }}
+                >
+                  Refresh booking
+                </ERPButton>
+              </div>
+            )}
+
             {!locked && selected.poDueAt && (
               <div className="flex items-start gap-3 p-4 rounded-xl border border-amber-200 bg-amber-50/60">
                 <Timer size={18} className="text-amber-600 mt-0.5 shrink-0" />

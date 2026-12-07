@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Shuffle, Zap, SearchX, ArrowRightLeft, PackageCheck, RefreshCw, ListChecks, FileText } from "lucide-react";
@@ -14,6 +14,7 @@ import { useUserStore } from "../../store/userStore";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { queryKeys, STALE } from "../../lib/queryKeys";
 import { invalidateBookingData } from "../../store/invalidation";
+import { onIndentConverted } from "../../services/socketService";
 import { hasPermission, PERMISSIONS } from "../../utils/permissions";
 import { PoIndentAssignment } from "./PoIndentAssignment";
 
@@ -112,6 +113,23 @@ export const IndentAssignment = () => {
   // After an assignment: re-read this queue and tell every screen showing
   // bookings or indents that they changed.
   const reloadAfterChange = () => invalidateBookingData();
+
+  /**
+   * Conversions made WITHOUT this screen.
+   *
+   * This queue is what is still waiting for stock, and an indent leaves it
+   * whenever a shipment lands and the automatic pass converts it, or another
+   * user assigns it from their own session. Neither touched this browser, so
+   * the queue went on offering stock against an indent that had already been
+   * settled — and the first the user heard of it was the server refusing the
+   * assignment.
+   *
+   * `invalidateBookingData` rather than a plain refetch: it re-reads this queue
+   * (`queryKeys.indentAssignment`) AND the bookings and Upcoming Stock figures
+   * the same conversion moved, which is exactly what it does after this
+   * screen's own assignments.
+   */
+  useEffect(() => onIndentConverted(() => invalidateBookingData()), []);
 
   /**
    * The SKU cards to show, filtered by the search and the stock filter.

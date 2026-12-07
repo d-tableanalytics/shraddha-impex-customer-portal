@@ -40,6 +40,16 @@ export const EVENTS = {
   CONFIG_UPDATED: 'config.updated',
   // Module M3/M4 — a projection could not be updated.
   PROJECTION_FAILED: 'projection.failed',
+  /*
+   * An open indent became booked stock: the FIFO pass, Indent Stock Assignment
+   * or the Sales Desk's own Convert. Announced from the two functions every one
+   * of those paths funnels through, so one subscriber covers all of them.
+   *
+   * Carried here rather than emitted as a socket event at each call site for
+   * the reason this file exists: `indentAvailability.service.js` must not
+   * import `server.js`. The bridge in server.js turns it into a broadcast.
+   */
+  INDENT_CONVERTED: 'indent.converted',
   // Module M4 — a full projection rebuild finished.
   PROJECTION_REBUILT: 'projection.rebuilt',
   // Emitted BY the alert engine, consumed by the socket bridge in server.js.

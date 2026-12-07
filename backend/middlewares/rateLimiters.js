@@ -63,6 +63,57 @@ export const loginLimiter = rateLimit({
 });
 
 /**
+ * Email sign-in codes — asking for one.
+ *
+ * TIGHTER THAN THE PASSWORD LOGIN, and for a different reason. A refused
+ * password attempt costs an attacker a request; a refused one here costs
+ * somebody else an email. Unbounded, this endpoint is a way to send mail to any
+ * registered address as often as you like, with the portal's own name on it.
+ *
+ * Keyed on IP and email together, like `loginLimiter` and for the same
+ * reasons — see the note above it.
+ *
+ * `skipSuccessfulRequests` is deliberately NOT set here, which is the opposite
+ * of the password login. There, a success is the thing being protected and
+ * should not consume the budget. Here, a SUCCESS IS THE COST: it is the case
+ * that sends the mail.
+ */
+export const otpRequestLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * MINUTE,
+  limit: 5,
+  keyGenerator: (req) => {
+    const email = String(req.body?.email ?? '').toLowerCase().trim();
+    return `${ipKeyGenerator(req.ip)}|${email}`;
+  },
+  handler: tooMany('Too many code requests. Please try again in a few minutes.'),
+});
+
+/**
+ * Email sign-in codes — guessing one.
+ *
+ * The per-code attempt cap in utils/loginOtp.js is the real defence; this is
+ * the one that survives an attacker who requests a fresh code every time they
+ * exhaust it. Five guesses per code and five codes per window bounds the whole
+ * conversation at about 25 attempts against a million-wide space.
+ *
+ * Looser than the request limiter because a genuine person fat-fingers a
+ * six-digit code from a phone more often than they ask for a new one, and
+ * `skipSuccessfulRequests` means signing in never spends the allowance.
+ */
+export const otpVerifyLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => {
+    const email = String(req.body?.email ?? '').toLowerCase().trim();
+    return `${ipKeyGenerator(req.ip)}|${email}`;
+  },
+  skipSuccessfulRequests: true,
+  handler: tooMany('Too many incorrect codes. Please try again in a few minutes.'),
+});
+
+/**
  * Token refresh. Looser than login: a legitimate client refreshes on every
  * session resume and on every tab, so this is a runaway guard, not a gate.
  *

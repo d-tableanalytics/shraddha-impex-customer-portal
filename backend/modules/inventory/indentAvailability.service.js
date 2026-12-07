@@ -49,8 +49,53 @@ import { actorName } from '../../utils/bookingActor.js';
 import { brandOfProduct } from '../../utils/brandAccess.js';
 import { supplyDecision } from '../../utils/msilSupply.js';
 import { sendAutoBookSupportMail, sendMaterialInwardMails } from '../../utils/indentMail.js';
+import { emitEvent, EVENTS } from '../../utils/eventBus.js';
 
 const OPEN_STATUSES = ['Pending', 'Partially Confirmed'];
+
+/**
+ * ANNOUNCE THAT AN INDENT BECAME BOOKED STOCK.
+ *
+ * Emitted from the only two functions that ever turn an open indent into
+ * booking rows — `bookForCustomer` and `allocateToBooking` — which is why ONE
+ * announcement covers every path that converts: the automatic FIFO pass, the
+ * Indent Stock Assignment screen, a reassignment, and the Sales Desk's own
+ * Convert on an indent the MSIL supply check held. Announcing at each caller
+ * instead would mean four places to remember and one of them eventually
+ * forgotten.
+ *
+ * It goes on the event bus, not to a socket, because this module must not
+ * import `server.js`: doing so drags HTTP startup into everything that touches
+ * an indent (the fault utils/eventBus.js was written to undo). The bridge in
+ * server.js turns it into the broadcast open screens listen for.
+ *
+ * `remaining` is what the indent still waits for after this conversion — 0
+ * when it was taken whole, the rest when it was partial. A listener can show
+ * the new booked figure and the surviving pending indent without asking the
+ * server what happened.
+ *
+ * NEVER THROWS, like everything else in this module: the stock and the rows are
+ * already written, and a listener must not be able to undo that.
+ */
+const announceConversion = ({ orderId, customer, created, lines }) => {
+  const rows = (lines || []).filter((l) => l?.skuCode);
+  if (!rows.length) return;
+  emitEvent(EVENTS.INDENT_CONVERTED, {
+    orderId,
+    // A booking raised for an indent whose own booking was gone, rather than an
+    // allocation onto a live one: the desk's list gains a row, not just a figure.
+    created: Boolean(created),
+    customerId: customer?._id ? String(customer._id) : null,
+    skuCodes: [...new Set(rows.map((l) => l.skuCode))],
+    lines: rows.map((l) => ({
+      skuCode: l.skuCode,
+      quantity: l.quantity || 0,
+      remaining: l.remaining || 0,
+      indentNumber: l.indentNumber || l.reservationId || null,
+    })),
+    at: new Date().toISOString(),
+  });
+};
 
 const NO_CREATOR = Object.freeze({
   createdBy: null, createdByName: null, createdByEmail: null, createdByRole: null,
@@ -337,6 +382,19 @@ export const bookForCustomer = async (customer, indents) => {
     for (const rollback of undo) await rollback();
     throw error;
   }
+
+  // A whole indent became a booking of its own, so nothing is left pending.
+  announceConversion({
+    orderId: orderNumber,
+    customer,
+    created: true,
+    lines: taken.map((i) => ({
+      skuCode: i.skuCode,
+      quantity: i.quantity,
+      remaining: 0,
+      indentNumber: i.indentNumber || i.reservationId || null,
+    })),
+  });
 
   return { orderNumber, lines: taken };
 };
@@ -636,6 +694,11 @@ export const allocateToBooking = async (customer, orderId, items, parentRows = [
     + `from its indent (${allocated.map((a) => `${a.skuCode} ${a.quantity}`).join(', ')}).`,
     { orderId, allocations: allocated },
   );
+
+  // `allocated` already carries each line's `remaining`, so a partial
+  // conversion announces the booked units and the quantity still on indent in
+  // the one message.
+  announceConversion({ orderId, customer, created: mode === 'create', lines: allocated });
 
   return {
     orderNumber: orderId,

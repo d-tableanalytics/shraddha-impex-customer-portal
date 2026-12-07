@@ -145,7 +145,7 @@ export default [
       {
         "module": "Indent Stock Assignment",
         "key": "inventory.indent_assignment",
-        "why": "Stock that arrives against an indent is allocated to bookings there. The desk shows and can cancel those allocations, and decides on held MSIL indents.",
+        "why": "Stock that arrives against an indent is allocated to bookings there. The desk shows and can cancel those allocations, and decides on held MSIL indents. A conversion made anywhere - the automatic pass when stock arrives, that screen, or Convert here - is broadcast as 'indent:converted', and an open Sales Desk re-reads on it: the booked and pending figures, the Indents table and the pick list follow without a page reload. A booking with unsaved edits or an open dialog is not replaced underneath you; it shows a notice with a Refresh button instead.",
         "data": "Inward allocations on booking lines",
         "direction": "two-way",
         "trigger": "Allocation runs; Cancel allocation; Convert/Cancel held indent",
@@ -296,7 +296,7 @@ export default [
       }
     ],
     "unverified": [
-      "The server sends a 'booking-updated' (and 'po-generated') live signal after edits, but no screen in the Customer Portal listens for it. Other open screens do not refresh until reloaded. Requires verification if the Employee Portal listens.",
+      "The server sends a 'booking-updated' (and 'po-generated') live signal after edits, but no screen in the Customer Portal listens for those two. An open Sales Desk does not refresh after someone else's edit or PO until reloaded. (Indent conversions are different: 'indent:converted' IS listened for — see below.) Requires verification if the Employee Portal listens.",
       "No WhatsApp message was found for any Sales Desk action. Only email and in-app notifications were traced.",
       "Whether raising the PO starts an O2D (FMS) order automatically was not traced. No such call was found in the PO code."
     ]

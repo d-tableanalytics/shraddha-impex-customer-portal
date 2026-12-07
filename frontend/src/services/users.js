@@ -28,6 +28,24 @@ export const usersApi = {
     return response.data.data;
   },
   
+  /**
+   * Ask for an email sign-in code, and spend one.
+   *
+   * Resending is the SAME call as requesting: the cooldown lives on the server
+   * (utils/loginOtp.js), so a separate "resend" endpoint would be a second
+   * place for that policy to drift.
+   */
+  requestLoginOtp: async (email) => {
+    const response = await api.post('/auth/otp/request', { email });
+    return response.data.data;
+  },
+
+  verifyLoginOtp: async (email, code) => {
+    const response = await api.post('/auth/otp/verify', { email, code });
+    // Byte-for-byte the password login's payload — see auth.controller.js.
+    return response.data.data;
+  },
+
   getCurrentUser: async () => {
     const response = await api.get('/auth/me');
     const user = response.data.data;
