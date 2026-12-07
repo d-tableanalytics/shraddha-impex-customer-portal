@@ -28,6 +28,10 @@ import { SkuPricingPanel } from './SkuPricingPanel';
  * separate writes with separate permissions — ADJUST_STOCK posts to the ledger,
  * MANAGE_PRICING changes Product.prices — so each tab is offered only to a
  * holder, and saving one never touches the other.
+ *
+ * Inventory Master opens it from a row button PER ACTION (Update Stock, Update
+ * Pricing) and names the one it wants through `initialTab`; the tab strip is
+ * still there for a user holding both, so landing on one is never a dead end.
  */
 
 const inputCls =
@@ -48,14 +52,33 @@ const TABS = [
 
 export const UpdateStockModal = ({
   open, skuCode, brand, onClose, onDone, canAdjust = true, canPrice = false,
+  initialTab = 'stock',
 }) => {
-  const firstTab = canAdjust ? 'stock' : 'pricing';
+  /*
+   * Which panel this opening lands on. The caller asks for one — Inventory
+   * Master has a row button per action — but a permission the user does not
+   * hold is never honoured here: the dialog opens on what they may actually
+   * do, which is also all the server would accept.
+   */
+  const firstTab = (initialTab === 'pricing' && canPrice) || !canAdjust ? 'pricing' : 'stock';
   const [tab, setTab] = useState(firstTab);
   const [pricingBusy, setPricingBusy] = useState(false);
   const onPricingBusy = useCallback((busy) => setPricingBusy(busy), []);
-  // Reset on close, not on open, so the next opening renders the right panel
-  // from its first frame instead of fetching for the previous one.
-  useEffect(() => { if (!open) setTab(firstTab); }, [open, firstTab]);
+  /*
+   * Land on the requested panel from the FIRST frame of an opening, not from
+   * an effect afterwards — the stock side fetches on `tab === 'stock'`, so a
+   * frame on the wrong tab would read a position nobody asked for. Adjusting
+   * state during render (rather than in an effect) is what React prescribes
+   * for this; the extra render is discarded before anything is committed.
+   */
+  const session = open ? `${skuCode}|${brand}|${initialTab}` : null;
+  const [openedFor, setOpenedFor] = useState(session);
+  if (openedFor !== session) {
+    setOpenedFor(session);
+    // Only on an opening. Closing leaves the tab alone, so the panel does not
+    // visibly swap under the dialog's exit animation.
+    if (session !== null) setTab(firstTab);
+  }
 
   // Switching tabs must not throw away what was typed. A panel opened once
   // stays mounted (hidden) until the dialog closes, and the stock position is
@@ -188,7 +211,7 @@ export const UpdateStockModal = ({
     <Modal
       isOpen={open}
       onClose={saving || pricingBusy ? () => {} : onClose}
-      title={`Update ${canAdjust ? 'Stock' : 'Pricing'} — ${skuCode ?? ''}`}
+      title={`Update ${tab === 'pricing' ? 'Pricing' : 'Stock'} — ${skuCode ?? ''}`}
       size="md"
     >
       {canAdjust && canPrice && (

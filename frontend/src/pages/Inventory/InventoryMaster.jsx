@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Unauthorized } from '../../components/common/Unauthorized';
 import {
   Boxes, Search, AlertCircle, X, Save, Loader2, Layers, PackagePlus, Upload, Trash2,
-  Pencil, Check, Activity, Tags,
+  Pencil, Check, Activity, Tags, IndianRupee,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -91,6 +91,35 @@ const Balance = ({ label, value, accent }) => (
     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{label}</span>
     <span className={`text-base font-black ${accent || 'text-slate-800'}`}>{value}</span>
   </div>
+);
+
+/**
+ * One button in the row's Action column. The two are STACKED, not side by side.
+ *
+ * Stacking is what keeps the column narrow: one above the other it costs the
+ * width of the WIDER label (~110px) instead of the sum of both (~220px), which
+ * is roughly what the single button it replaced already took. That is why the
+ * labels can stay written out at every width — a table of ten columns has no
+ * room to spend twice over, and this is the arrangement that doesn't.
+ *
+ * Deliberately smaller than a `Button`, and sized so the pair clears 48px
+ * together: the row is 64px tall already (the SKU cell carries a description
+ * under the code), so a tight stack adds no row height to most of the table.
+ * `leading-4` is load-bearing — without it each button inherits the table's
+ * 20px line box and the pair outgrows the row.
+ */
+const RowAction = ({ icon: Icon, label, title, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    title={title}
+    className="inline-flex items-center gap-1.5 px-2 py-[3px] rounded-md text-[11px] font-bold leading-4
+               text-slate-600 border border-slate-200 bg-white hover:bg-primary-50
+               hover:text-primary-700 hover:border-primary-300 transition-colors"
+  >
+    <Icon size={12} className="shrink-0" />
+    {label}
+  </button>
 );
 
 /**
@@ -520,8 +549,11 @@ export const InventoryMaster = () => {
   // inputs but only an Admin may move a SKU's box. Enforced server-side too.
   const canEditBox = canEditBoxNo(user);
   const canAdjust = canAdjustStock(user);
-  // Pricing lives in the same Update Stock dialog, as its own tab. A role may
-  // hold either permission without the other, so the row action shows for either.
+  // Stock and pricing are two separate writes with two separate permissions,
+  // and the row now offers a button for each. They share one dialog (pricing
+  // is its second tab), which opens on whichever button was pressed. A role
+  // may hold either permission without the other, so the Action column shows
+  // for either and renders only the buttons that user may actually use.
   const canPrice = canManagePricing(user);
   const canUpdate = canAdjust || canPrice;
   // Admin only, and narrower than editing on purpose: a SKU code is a
@@ -777,7 +809,14 @@ export const InventoryMaster = () => {
                   <th className="px-6 py-4 font-bold text-slate-600 uppercase text-xs text-right">Available</th>
                   <th className="px-6 py-4 font-bold text-slate-600 uppercase text-xs text-center">Planning</th>
                   <th className="px-6 py-4 font-bold text-slate-600 uppercase text-xs">Status</th>
-                  {canUpdate && <th className="px-6 py-4 w-px" aria-label="Actions" />}
+                  {/* px-4, not px-6, and w-px so the column shrinks to the
+                      stack inside it — together that is what keeps the extra
+                      column off a horizontal scrollbar. */}
+                  {canUpdate && (
+                    <th className="px-4 py-4 w-px font-bold text-slate-600 uppercase text-xs whitespace-nowrap">
+                      Action
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -863,19 +902,43 @@ export const InventoryMaster = () => {
                       </span>
                     </td>
                     {/* stopPropagation, or the row's own click opens the detail
-                        panel behind the dialog. */}
+                        panel behind the dialog. py-2 rather than the px-6 py-4
+                        of its neighbours: the stack is two lines tall, and the
+                        row's height is set by the SKU cell beside it. */}
                     {canUpdate && (
-                      <td className="px-6 py-4 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => setAdjusting({ skuCode: item.skuCode, brand: item.brand })}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold
-                                     text-slate-600 border border-slate-200 bg-white hover:bg-primary-50
-                                     hover:text-primary-700 hover:border-primary-300 transition-colors"
-                        >
-                          <PackagePlus size={13} />
-                          {canAdjust ? 'Update stock' : 'Update pricing'}
-                        </button>
+                      <td className="px-4 py-2 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        {/* One button per write, each gated by its own
+                            permission: Adjust Stock posts to the ledger,
+                            Manage Pricing changes the price tiers. A role may
+                            hold either without the other, so a user sees one,
+                            both, or (canUpdate false) no column at all.
+
+                            items-stretch, so the two come out the same width
+                            whatever their labels say and their icons line up
+                            down the column. With one button it collapses to
+                            that button's own width — no reserved gap. */}
+                        <div className="flex flex-col items-stretch gap-1">
+                          {canAdjust && (
+                            <RowAction
+                              icon={PackagePlus}
+                              label="Update Stock"
+                              title={`Correct the on-hand quantity for ${item.skuCode}`}
+                              onClick={() => setAdjusting({
+                                skuCode: item.skuCode, brand: item.brand, tab: 'stock',
+                              })}
+                            />
+                          )}
+                          {canPrice && (
+                            <RowAction
+                              icon={IndianRupee}
+                              label="Update Pricing"
+                              title={`Edit the price tiers for ${item.skuCode}`}
+                              onClick={() => setAdjusting({
+                                skuCode: item.skuCode, brand: item.brand, tab: 'pricing',
+                              })}
+                            />
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -1011,6 +1074,7 @@ export const InventoryMaster = () => {
         onDone={() => fetchItems()}
         canAdjust={canAdjust}
         canPrice={canPrice}
+        initialTab={adjusting?.tab || 'stock'}
       />
     </div>
   );

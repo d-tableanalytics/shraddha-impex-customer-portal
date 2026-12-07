@@ -157,12 +157,12 @@ export default [
         "detail": "Tick SKUs (or every SKU matching the filter, up to 10,000) and change planning inputs in one go."
       },
       {
-        "title": "Update stock (Stock Adjustments)",
-        "detail": "Row button 'Update stock'. You type the figure the shelf should hold; the system posts only the difference to the ledger as an adjustment with a reason code (default 'Manual adjustment'). Needs 'Adjust Stock' (Admin, Inventory Manager)."
+        "title": "Update Stock (Stock Adjustments)",
+        "detail": "Upper button in the row's Action column. You type the figure the shelf should hold; the system posts only the difference to the ledger as an adjustment with a reason code (default 'Manual adjustment'). Needs 'Adjust Stock' (Admin, Inventory Manager) - without it the button is not shown."
       },
       {
-        "title": "Update Stock Pricing tab",
-        "detail": "Second tab in the same dialog. Changes the SKU's price tiers only; stock is untouched. Needs 'Manage Pricing' (Admin, Sales, Inventory Manager, Management, Import Team). Sales sees the row button as 'Update pricing'. Each rate it changes is filed on the Activity Log with the old figure, the new figure, your name and the time."
+        "title": "Update Pricing",
+        "detail": "Lower button in the row's Action column, directly under Update Stock. It opens the same dialog straight on its Pricing tab, so re-pricing a SKU never passes through the stock figure. Changes the SKU's price tiers only; stock is untouched. Needs 'Manage Pricing' (Admin, Sales, Inventory Manager, Management, Import Team) - without it the button is not shown, and someone holding only this key sees Update Pricing alone. Each rate it changes is filed on the Activity Log with the old figure, the new figure, your name and the time."
       },
       {
         "title": "Import button",
@@ -321,8 +321,8 @@ export default [
       "Open Inventory Management > Inventory Master.",
       "Search for the SKU or filter by brand and status.",
       "Click the row to check balances and edit planning inputs, then Save Changes.",
-      "To correct stock, click Update stock, enter the real quantity and save.",
-      "To change prices, open the Pricing tab in the same dialog.",
+      "To correct stock, click Update Stock in the row's Action column, enter the real quantity and save.",
+      "To change prices, click Update Pricing in the same column; it opens the Pricing tab of that dialog directly.",
       "Check the result in the list, in Stock Ledger and in Inventory Health."
     ],
     "warnings": [
