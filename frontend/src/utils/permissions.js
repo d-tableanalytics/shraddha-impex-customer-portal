@@ -107,6 +107,11 @@ export const PERMISSIONS = {
   VIEW_WORK_QUEUE: "view_work_queue",
   CREATE_WORK_QUEUE_TASK: "create_work_queue_task",
   ASSIGN_WORK_QUEUE_TASK: "assign_work_queue_task",
+  /**
+   * Work and complete a task assigned to SOMEBODY ELSE, without becoming its
+   * owner. Held by the PC role and the wildcards, and by nobody else.
+   */
+  ACT_ON_BEHALF_WORK_QUEUE: "act_on_behalf_work_queue",
   EDIT_WORK_QUEUE_TASK: "edit_work_queue_task",
   COMPLETE_WORK_QUEUE_TASK: "complete_work_queue_task",
   MANAGE_WORK_QUEUE: "manage_work_queue",
@@ -168,12 +173,16 @@ const PORTAL_BASICS = [
 
 /**
  * The backend's task-doer bundle (backend/config/permissions.js WORK_QUEUE_DOER):
- * every role that does tasks holds the same six Work Queue keys.
+ * every role that does tasks holds the same five Work Queue keys.
+ *
+ * ASSIGN_WORK_QUEUE_TASK IS DELIBERATELY NOT HERE. It was, and that is what
+ * let any team hand work to other people: every role that does tasks held the
+ * key deciding WHO does them. Naming a doer is a scheduling decision rather
+ * than part of doing your own work, so it belongs to PC and the wildcards.
  */
 const WORK_QUEUE_DOER = [
   PERMISSIONS.VIEW_WORK_QUEUE,
   PERMISSIONS.CREATE_WORK_QUEUE_TASK,
-  PERMISSIONS.ASSIGN_WORK_QUEUE_TASK,
   PERMISSIONS.EDIT_WORK_QUEUE_TASK,
   PERMISSIONS.COMPLETE_WORK_QUEUE_TASK,
   PERMISSIONS.MANAGE_WORK_QUEUE,
@@ -193,6 +202,22 @@ export const FALLBACK_ROLE_PERMISSIONS = {
   "Super Admin": ["*"],
   Admin: ["*"],
   HR: [...PORTAL_BASICS, PERMISSIONS.ADMINISTER_HRMS],
+  /**
+   * PC - the Process Coordinator: the only role that SCHEDULES work.
+   *
+   * The doer bundle like everybody else, plus the two keys nobody else has -
+   * naming a task's doer, and working a task assigned to someone else. NOT an
+   * administrative role: no ADMINISTER_WORK_QUEUE, so the routine catalogue,
+   * the scoreboards and the trash stay closed to it.
+   */
+  PC: [
+    ...PORTAL_BASICS,
+    ...WORK_QUEUE_DOER,
+    PERMISSIONS.ASSIGN_WORK_QUEUE_TASK,
+    PERMISSIONS.ACT_ON_BEHALF_WORK_QUEUE,
+    PERMISSIONS.VIEW_O2D,
+    PERMISSIONS.WORK_O2D_STAGE,
+  ],
   Billing: [
     ...PORTAL_BASICS,
     PERMISSIONS.VIEW_O2D,
