@@ -6,7 +6,10 @@ import { io } from '../../server.js';
 import { notifyUser } from '../../utils/notify.js';
 import { sendEmail } from '../../utils/mailer.js';
 import { bookingCc } from '../../utils/bookingRecipients.js';
-import { assertBookingEditable, isPlaceholderPo } from '../../utils/bookingLock.js';
+import {
+  assertBookingEditable, isPlaceholderPo,
+  assertNotExpired, expiryState, EXPIRED_BOOKING_MESSAGE,
+} from '../../utils/bookingLock.js';
 import { hasPermission, PERMISSIONS } from '../../middlewares/rbac.js';
 import { boxKey, currentBoxNumbers, currentProductFacts, shapeBooking, pricingSummary } from './booking.shape.js';
 import {
@@ -1066,6 +1069,54 @@ const runUpdateItems = async (req, session) => {
       }
       const oldProduct = await findProductBySku(oldSku, session);
       if (oldProduct) await giveBack(oldProduct, row, oldQty);
+
+      /**
+       * ── THE OLD SKU'S INDENT GOES WITH THE OLD SKU ──────────────────────
+       *
+       * `setIndentShortfall` keys its filter on the row's CURRENT skuCode, so
+       * the same-SKU branch above can never reach an indent raised against a
+       * SKU this line has just stopped carrying. Nothing else on the desk
+       * closes it either: an indent is a reservation, and the only paths that
+       * cancel one are this function and the booking-level close.
+       *
+       * Left open, those units stay on the booking for ever. They are counted
+       * as Pending Indent by utils/bookingBifurcation.js - which reads the
+       * LIVE reservation, correctly - so the desk card reports a total the
+       * customer never ordered: book 100 of C against 70 in stock, swap the
+       * line to D, and the booking reads 130 = 100 allocated + 30 pending on a
+       * SKU nobody wants. The same 30 reaches the SKU-wise split, where
+       * procurement reads it as real demand, and the drawer flags the line
+       * `standalone` - "stock covered none of this SKU" - which is a true
+       * sentence about a line that was abandoned, not one that was short.
+       *
+       * It never healed on its own: re-saving the line reset `pendingQty` and
+       * left the reservation behind, so the booking card and the All Bookings
+       * quantity column then disagreed with each other on one screen.
+       *
+       * Called unconditionally rather than under `oldPending > 0`, so a
+       * booking already carrying an orphan from before this fix is cleaned up
+       * the next time its line is touched. A filter that matches nothing is a
+       * no-op.
+       */
+      await setIndentShortfall(
+        { user: row.user, skuCode: oldSku, orderId: row.orderId },
+        oldProduct,
+        0,
+        session,
+        req,
+      );
+      /*
+       * And the row's own snapshot. `oldTotal` on the NEXT edit is
+       * `confirmedQty + pendingQty`, so a shortfall left here would make the
+       * following save read the line as larger than it is and compute its
+       * delta from a quantity the customer never asked for.
+       *
+       * Zero is right rather than merely safe: the swap branch takes the new
+       * SKU in full or throws (`takeFor` above), so a line that survives to
+       * here holds no shortfall on the SKU it now carries.
+       */
+      row.pendingQty = 0;
+
       changes.push({ type: 'sku', skuCode, fromSku: oldSku, toSku: skuCode, fromQty: oldQty, toQty: qty });
     }
 
@@ -1197,7 +1248,49 @@ export const raisePo = async (req, res, next) => {
     // second raise unless the caller can override the lock.
     assertBookingEditable(rows, req.user);
     if (rows.every((r) => r.status === 'Cancelled')) {
-      return res.status(409).json({ success: false, message: 'This booking has been cancelled, so a PO can no longer be raised against it.' });
+      /**
+       * An EXPIRED booking gets the expiry sentence, not the cancellation one.
+       * Both are cancelled rows by the time they reach here, and the difference
+       * matters to whoever is reading it: a desk cancellation is a decision
+       * somebody made and might undo, while an expiry means the stock has gone
+       * back to the pool and the only way forward is a fresh booking at today's
+       * availability. "This booking has been cancelled" invites exactly the
+       * wrong next step.
+       */
+      const state = expiryState(rows);
+      return res.status(409).json({
+        success: false,
+        message: state.expired
+          ? EXPIRED_BOOKING_MESSAGE
+          : 'This booking has been cancelled, so a PO can no longer be raised against it.',
+        expired: state.expired,
+      });
+    }
+    /**
+     * THE DEADLINE, CHECKED AGAINST THE CLOCK RATHER THAN AGAINST THE JOB.
+     *
+     * A booking eight days old whose settlement run has not happened yet is
+     * past its deadline whatever its status field still says. Checking here
+     * closes the window between the deadline and the nightly job, in which a
+     * PO could be raised against stock the job was about to release.
+     *
+     * Answered here rather than by throwing assertNotExpired(): a thrown error
+     * reaches the shared error middleware, which renders status and message
+     * and drops everything else — so the `expired` flag the desk reads to
+     * swap its dialog for "create a new booking" never arrived. The rule still
+     * lives in utils/bookingLock.js; only the reply is written here.
+     *
+     * Not overridable — see assertNotExpired() for why no permission makes
+     * re-committing released stock safe.
+     */
+    const deadline = expiryState(rows);
+    if (deadline.expired) {
+      return res.status(409).json({
+        success: false,
+        message: EXPIRED_BOOKING_MESSAGE,
+        expired: true,
+        expiry: deadline,
+      });
     }
 
     let poNumber = String(req.body?.poNumber || '').trim();
@@ -1329,7 +1422,19 @@ export const raisePo = async (req, res, next) => {
     const stamped = await runInTransaction(async (session) => {
       const opts = session ? { session } : {};
       const fresh = await Order.find({ orderId }, null, opts).lean();
-      if (fresh.every((r) => r.status === 'Cancelled')) return { blocked: 'cancelled' };
+      if (fresh.every((r) => r.status === 'Cancelled')) {
+        return { blocked: expiryState(fresh).expired ? 'expired' : 'cancelled' };
+      }
+      /**
+       * CHECKED AGAIN ON THE RE-READ, because the settlement job may have
+       * cancelled this booking between the guard above and this transaction.
+       * The job's own precheck is the mirror image of this, so whichever
+       * commits first wins and the loser sees the result rather than acting on
+       * a stale read. Without it, a PO raised at 03:52:59 against a booking
+       * expired at 03:53:00 would consume units that had just been released
+       * back to the pool.
+       */
+      if (expiryState(fresh).expired) return { blocked: 'expired' };
       await Order.updateMany({ orderId }, { $set: setFields }, opts);
       return settleBooking({
         orderId,
@@ -1339,7 +1444,13 @@ export const raisePo = async (req, res, next) => {
       });
     }, { label: 'raisePo' });
     if (stamped.blocked) {
-      return res.status(409).json({ success: false, message: 'This booking has been cancelled, so a PO can no longer be raised against it.' });
+      return res.status(409).json({
+        success: false,
+        message: stamped.blocked === 'expired'
+          ? EXPIRED_BOOKING_MESSAGE
+          : 'This booking has been cancelled, so a PO can no longer be raised against it.',
+        expired: stamped.blocked === 'expired',
+      });
     }
 
     /*

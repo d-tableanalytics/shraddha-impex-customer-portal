@@ -86,6 +86,7 @@ const http = async (method, url, who, body) => {
 };
 const GET = (url, who) => http('GET', url, who);
 const POST = (url, who, body) => http('POST', url, who, body);
+const PUT = (url, who, body) => http('PUT', url, who, body);
 
 beforeEach(async () => {
   await clearCollections();
@@ -403,5 +404,135 @@ describe('who may read the SKU-wise split', () => {
     const orderId = await book(U.customer, p, 100);
     assert.equal(await customerSplit(U.other, orderId), null, 'not their booking');
     assert.ok(await customerSplit(U.customer, orderId), 'but their own is there');
+  });
+});
+
+// ── Swapping a line's SKU ───────────────────────────────────────────────────
+
+/**
+ * THE INDENT BELONGS TO THE SKU, NOT TO THE LINE.
+ *
+ * Every other case in this file moves a quantity. This one moves the SKU, and
+ * it is the one the split had no answer for: `setIndentShortfall` filters on
+ * the row's CURRENT skuCode, so a line that stops carrying SKU-C can never
+ * reach the indent raised against SKU-C, and nothing else closes it.
+ *
+ * The result was not a wrong number in one place. The reservation is the LIVE
+ * balance every reader is supposed to trust, so the orphan was faithfully
+ * reported as real demand by all of them at once - the desk card, the drawer's
+ * Indents table, and the SKU-wise view procurement buys from.
+ */
+describe('a line that changes its SKU', () => {
+  test('the abandoned SKU does not keep its indent', async () => {
+    const c = await product('SKU-C', 70);
+    await product('SKU-D', 500);
+    const orderId = await book(U.customer, c, 100);
+
+    const before = await deskSplit(orderId);
+    assert.deepEqual(
+      [before.totalBookedQty, before.allocatedQty, before.pendingIndentQty], [100, 70, 30],
+      'the booking starts 100 / 70 / 30',
+    );
+
+    const lineId = (await GET(`/api/v1/sales/bookings/${orderId}`, U.admin)).body.data.lines[0].id;
+    const res = await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin, {
+      lines: [{ id: lineId, skuCode: 'SKU-D', quantity: 100 }],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const after = await deskSplit(orderId);
+    identity(after, 'after a SKU swap');
+    assert.deepEqual(
+      [after.totalBookedQty, after.allocatedQty, after.pendingIndentQty], [100, 100, 0],
+      'the customer asked for 100 of SKU-D and nothing of SKU-C',
+    );
+
+    // The reservation itself, not merely the figure derived from it.
+    const open = await Reservation.find({
+      indentNumber: orderId.replace(/^BO-/, 'PI-'),
+      status: { $in: ['Pending', 'Partially Confirmed'] },
+    }).lean();
+    assert.equal(open.length, 0, 'the SKU-C indent is still open');
+
+    // And the row's own snapshot, which is the next edit's baseline.
+    const rows = await Order.find({ orderId }).lean();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].skuCode, 'SKU-D');
+    assert.equal(rows[0].pendingQty, 0, 'the shortfall snapshot belonged to SKU-C');
+  });
+
+  test('procurement is not left holding demand for the abandoned SKU', async () => {
+    const c = await product('SKU-E', 70);
+    await product('SKU-F', 500);
+    const orderId = await book(U.customer, c, 100);
+    const lineId = (await GET(`/api/v1/sales/bookings/${orderId}`, U.admin)).body.data.lines[0].id;
+    await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin, {
+      lines: [{ id: lineId, skuCode: 'SKU-F', quantity: 100 }],
+    });
+
+    const abandoned = await skuSplit('SKU-E');
+    assert.equal(abandoned.pendingIndentQty, 0, "SKU-E is nobody's demand now");
+    assert.equal(abandoned.totalBookedQty, 0);
+
+    const taken = await skuSplit('SKU-F');
+    assert.equal(taken.allocatedQty, 100);
+    assert.equal(taken.pendingIndentQty, 0);
+  });
+
+  test("the drawer's indent section empties with it", async () => {
+    const c = await product('SKU-G', 70);
+    await product('SKU-H', 500);
+    const orderId = await book(U.customer, c, 100);
+
+    const opened = (await GET(`/api/v1/sales/bookings/${orderId}`, U.admin)).body.data;
+    assert.equal(opened.indent.totalQuantity, 30, 'it starts with a real 30-unit indent');
+
+    await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin, {
+      lines: [{ id: opened.lines[0].id, skuCode: 'SKU-H', quantity: 100 }],
+    });
+
+    const swapped = (await GET(`/api/v1/sales/bookings/${orderId}`, U.admin)).body.data;
+    assert.equal(swapped.indent.totalQuantity, 0, 'no indent lines survive the swap');
+    assert.equal(
+      swapped.indent.standaloneQuantity, 0,
+      'and none of them is flagged standalone, which would have read as "stock covered none of this SKU"',
+    );
+    // The two numbers a reader sees side by side on that screen.
+    const columnSum = swapped.lines.reduce(
+      (n, l) => n + (l.confirmedQty || 0) + (l.pendingQty || 0), 0,
+    );
+    assert.equal(
+      columnSum, swapped.totals.totalBookedQty,
+      'the All Bookings quantity column and the booking card must agree',
+    );
+  });
+
+  test('a swap, then an ordinary edit, still lands on the right split', async () => {
+    const c = await product('SKU-I', 70);
+    await product('SKU-J', 90);
+    const orderId = await book(U.customer, c, 100);
+    const lineId = (await GET(`/api/v1/sales/bookings/${orderId}`, U.admin)).body.data.lines[0].id;
+
+    await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin, {
+      lines: [{ id: lineId, skuCode: 'SKU-J', quantity: 90 }],
+    });
+    // Up past what SKU-J has: the remainder is a NEW indent, on the new SKU.
+    const res = await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin, {
+      lines: [{ id: lineId, skuCode: 'SKU-J', quantity: 120 }],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const split = await deskSplit(orderId);
+    identity(split, 'after swap then increase');
+    assert.deepEqual(
+      [split.totalBookedQty, split.allocatedQty, split.pendingIndentQty], [120, 90, 30],
+      'the baseline for the second edit was the swapped line, not the old shortfall',
+    );
+    const open = await Reservation.find({
+      indentNumber: orderId.replace(/^BO-/, 'PI-'),
+      status: { $in: ['Pending', 'Partially Confirmed'] },
+    }).lean();
+    assert.equal(open.length, 1);
+    assert.equal(open[0].skuCode, 'SKU-J', 'the open indent is on the SKU the line now carries');
   });
 });
