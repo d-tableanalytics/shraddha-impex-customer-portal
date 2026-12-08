@@ -232,6 +232,47 @@ export const PERMISSIONS = {
   VIEW_O2D_ANALYTICS: 'view_o2d_analytics',         // delay analytics, department KPIs
   MANAGE_O2D_MASTERS: 'manage_o2d_masters',         // SLA, calendar, escalation config
 
+  /**
+   * HAND AN FMS STAGE TO A NAMED EMPLOYEE — AND TAKE IT BACK.
+   *
+   * Its own key because the assign endpoints used to ride on WORK_O2D_STAGE,
+   * which is the DOER's key: Billing, Accounts, Billing Head, Sales and the
+   * Warehouse all hold it, so every one of them could re-point anybody's stage
+   * — and with it the Checklist / Delegation task mirrored off that stage.
+   * Deciding who does a piece of work is scheduling, not doing it, exactly as
+   * `assign_work_queue_task` is separate from the Work Queue doer bundle.
+   *
+   * Granted to PC alone (the wildcard roles satisfy it like any other key, for
+   * the break-glass reason written against PC below). There is deliberately NO
+   * legacy admitter on its cell: admitting `work_o2d_stage` would preserve
+   * precisely the access this key exists to withdraw.
+   *
+   * It does NOT widen what may be done to a stage. An assigner who cannot work
+   * the stage still cannot complete it; see ACT_ON_BEHALF_O2D for that.
+   */
+  ASSIGN_O2D_STAGE: 'assign_o2d_stage',
+
+  /**
+   * WORK AN FMS STAGE THAT IS SOMEBODY ELSE'S.
+   *
+   * The FMS half of ACT_ON_BEHALF_WORK_QUEUE, and the same promise: it widens
+   * WHOSE stage may be worked, never WHAT may be done to it. Every ordering
+   * check, every required evidence field, every SLA consequence applies to the
+   * PC exactly as it applies to the person the stage is assigned to, because
+   * the PC goes through the same `completeStage` they do.
+   *
+   * A separate key from the Work Queue one because FMS is a separate module in
+   * the matrix, and a business that wants a coordinator for checklists but not
+   * for the twelve-stage workflow must be able to say so. `act_on_behalf_work_
+   * queue` is a LEGACY ADMITTER on the cell (config/moduleRegistry.js), so the
+   * PC role as it stands today gains FMS cover with no role migration.
+   *
+   * Holding it does NOT make the holder the stage's owner: `assignedTo` never
+   * moves, the KPI stays with the assigned employee, and the audit log records
+   * both names — see `stage.engine.js`.
+   */
+  ACT_ON_BEHALF_O2D: 'act_on_behalf_o2d',
+
   // ── Work Queue (Delegation / My Day / Checklist) ────────────────────────
   //
   // Until now the whole delegation router (My Day, Delegation, Checklist, the
@@ -574,6 +615,11 @@ export const BASELINE_ROLE_PERMISSIONS = {
     PERMISSIONS.ACT_ON_BEHALF_WORK_QUEUE,
     PERMISSIONS.VIEW_O2D,
     PERMISSIONS.WORK_O2D_STAGE,
+    // The same two capabilities again, on the FMS side of the house. See the
+    // notes on the keys themselves: assignment is the PC's alone, and acting
+    // on behalf is the doer's powers on somebody else's row.
+    PERMISSIONS.ASSIGN_O2D_STAGE,
+    PERMISSIONS.ACT_ON_BEHALF_O2D,
   ],
 
   /**

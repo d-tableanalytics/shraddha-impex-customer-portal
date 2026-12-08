@@ -202,9 +202,58 @@ AVAILABILITY_TONES.unrecorded = {
   bar: "bg-warning-500",
 };
 
-/** Which of the four a row is. Unknown reads as flat, never as a movement. */
+/**
+ * A fifth tone, for figures that were replayed across a hole in the history.
+ *
+ * Slate rather than amber: unlike "Not recorded" this is not an accusation
+ * that something is missing, it is an admission that what we can show is not
+ * provable. The two must look different or a reader learns to ignore both.
+ */
+AVAILABILITY_TONES.unverified = {
+  text: "text-slate-500",
+  chip: "bg-slate-100 text-slate-600 border-slate-200",
+  bar: "bg-slate-300",
+};
+
+/**
+ * HOW FAR A ROW'S FIGURES CAN BE TRUSTED, in the words a Sales user reads.
+ *
+ * The server classifies every row (backend/modules/inventory/activity.service
+ * .js, RELIABILITY). Only two of the five are ever badged:
+ *
+ *   not_recorded   the movement happened and the ledger has no entry
+ *   unverified     the figures were replayed across something unprovable
+ *
+ * `reconstructed` is the normal case for every historical row on this screen,
+ * and `verified` will be the normal case once movements carry their own
+ * available-before/after. Badging either would put a label on every row, which
+ * is the fastest way to teach somebody that labels mean nothing.
+ */
+export const RELIABILITY_BADGE = {
+  not_recorded: {
+    label: "Not recorded",
+    title:
+      "This transaction moved stock and no entry for it reached the stock ledger. "
+      + "The current stock figures are correct; it is the history that is incomplete. "
+      + "Do not release or re-deduct these units.",
+  },
+  unverified: {
+    label: "Unverified",
+    title:
+      "The before and after figures for this row were reconstructed across a part of "
+      + "the history that could not be independently confirmed, so they are not shown. "
+      + "The current stock figure is unaffected.",
+  },
+};
+
+/** The badge for a row, or null when it needs none. */
+export const reliabilityBadge = (availability = null) =>
+  RELIABILITY_BADGE[availability?.reliability] ?? null;
+
+/** Which of the five a row is. Unknown reads as flat, never as a movement. */
 export const availabilityTone = (change, availability = null) => {
   if (availability?.unrecorded) return AVAILABILITY_TONES.unrecorded;
+  if (availability?.reliability === "unverified") return AVAILABILITY_TONES.unverified;
   if (change === null || change === undefined || Number.isNaN(Number(change))) {
     return AVAILABILITY_TONES.flat;
   }
@@ -235,6 +284,17 @@ export const changeText = (change, availability = null) => {
    * you by how much from the ledger.
    */
   if (availability?.unrecorded) return "Not recorded";
+  /*
+   * "UNVERIFIED" RATHER THAN AN EM DASH.
+   *
+   * A dash says "nothing here". This row has something here - a transaction
+   * that may well have moved stock - and what is missing is our ability to
+   * prove by how much. Printing the same dash used for "older than the
+   * reconstruction reaches" loses that distinction, and it is the distinction
+   * a person needs before deciding whether to act on the row.
+   */
+  if (availability?.reliability === "unverified"
+    && (change === null || change === undefined)) return "Unverified";
   if (change === null || change === undefined || Number.isNaN(Number(change))) return "—";
   const n = Number(change);
   if (n === 0) return "No change";

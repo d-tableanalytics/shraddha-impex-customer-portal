@@ -358,10 +358,28 @@ export const buildChangeSummary = async (rows, orderId) => {
   // and not the pendingQty frozen on the order row.
   const indentBySku = await openIndentBySku(orderId);
 
-  // The LIVE MSIL codes, for the same reason: the row's own `msilCode` is a
-  // snapshot, and the Inventory Master is where the code is edited. One query
-  // for the whole booking. See utils/msilResolver.js.
-  const msil = await currentMsilCodes(rows);
+  /*
+   * The LIVE MSIL codes, for the same reason: the row's own `msilCode` is a
+   * snapshot, and the Inventory Master is where the code is edited. One query
+   * for the whole booking. See utils/msilResolver.js.
+   *
+   * THE REMOVED SKUS ARE ASKED FOR TOO, and that is not a detail. A line the
+   * desk removed has no order row left, so a map built from `rows` alone could
+   * never contain it — and the lookup for it below (`resolveMsil(msil,
+   * { skuCode }, null)`) was therefore guaranteed to miss and fall through to
+   * its `null` fallback, every time. The removed line's Maruti code came out
+   * blank on every journey table, in the status and PO mails that render them,
+   * while the master held the code all along.
+   *
+   * They cost nothing extra: `currentMsilCodes` batches the whole list into the
+   * one query it already runs. A removed line carries no brand, so it resolves
+   * through the bare-SKU key, which the resolver fills in only when a single
+   * product claims the code — an ambiguous one still falls back, which is right.
+   */
+  const msil = await currentMsilCodes([
+    ...rows,
+    ...[...removed.keys()].map((skuCode) => ({ skuCode })),
+  ]);
 
   const lines = rows.map((r) => {
     const booked = r.confirmedQty || 0;

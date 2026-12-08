@@ -138,6 +138,26 @@ const inFlight = async (skuCode) => {
   return { onHand, reserved, available: onHand - reserved, count };
 };
 
+/**
+ * What a movement of this TYPE and quantity does to the position.
+ *
+ * Exported so the capture path (utils/dualWrite.js) and the replay path (this
+ * file) derive availability from ONE rule. Two copies of `available = onHand -
+ * reserved` would be two things to keep in step, and the whole reason the
+ * replay is trustworthy is that the rule is stated once.
+ *
+ * Keyed on the movement TYPE rather than the class, because the outbox line
+ * carries the type and the class is looked up from the same registry the
+ * ledger validates against.
+ */
+export const effectOfType = (movementType, quantity = 0) => {
+  const qty = quantity ?? 0;
+  const klass = MOVEMENT_TYPES[movementType]?.class;
+  if (klass === MOVEMENT_CLASS.ALLOCATION) return { onHand: 0, reserved: qty, available: -qty };
+  if (klass === MOVEMENT_CLASS.PHYSICAL) return { onHand: qty, reserved: 0, available: qty };
+  return { onHand: 0, reserved: 0, available: 0 };
+};
+
 /** What one movement did to the position. */
 const effectOf = (m) => {
   const qty = m.quantity ?? 0;

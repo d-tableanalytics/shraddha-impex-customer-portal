@@ -114,8 +114,23 @@ export const inventoryApi = {
     };
   },
 
-  getItem: async (skuCode) => {
-    const response = await api.get(`/inventory/items/${encodeURIComponent(skuCode)}`);
+  /**
+   * One SKU's detail.
+   *
+   * `brand` IS SENT WHENEVER THE CALLER HAS IT. A SKU code is not unique on its
+   * own — the unique key is {brand, skuCode}, and the Add form warns when a
+   * code is already claimed by another brand. Asking without one leaves the
+   * server to decide which of two products is meant, and the panel this feeds
+   * is the one the MSIL code is edited from, so opening the wrong brand's
+   * product means editing the wrong brand's product.
+   *
+   * It stays OPTIONAL because most callers have a code that only one brand
+   * holds, and for those the server resolves it fine; it refuses only when the
+   * code really is ambiguous.
+   */
+  getItem: async (skuCode, brand = null) => {
+    const qs = brand ? `?brand=${encodeURIComponent(brand)}` : "";
+    const response = await api.get(`/inventory/items/${encodeURIComponent(skuCode)}${qs}`);
     return response.data.data;
   },
 
@@ -129,9 +144,13 @@ export const inventoryApi = {
    * fact from `allocatedQty`: the two are returned together precisely so a
    * screen showing one is never tempted to show it as the other.
    */
-  getItemBookings: async (skuCode) => {
+  // `brand` for the same reason getItem takes one: the response names a brand
+  // and a product alongside the split, and a code two brands share must not be
+  // resolved by whichever document came back first.
+  getItemBookings: async (skuCode, brand = null) => {
+    const qs = brand ? `?brand=${encodeURIComponent(brand)}` : "";
     const response = await api.get(
-      `/inventory/items/${encodeURIComponent(skuCode)}/bookings`,
+      `/inventory/items/${encodeURIComponent(skuCode)}/bookings${qs}`,
     );
     return response.data.data;
   },

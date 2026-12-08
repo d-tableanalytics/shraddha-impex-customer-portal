@@ -55,10 +55,12 @@ export const useInventoryStore = create((set, get) => ({
   selected: null,
   detailLoading: false,
 
-  openItem: async (skuCode) => {
+  // `brand` is passed through so a SKU code two brands share opens the one the
+  // caller actually clicked — see inventoryApi.getItem.
+  openItem: async (skuCode, brand = null) => {
     set({ detailLoading: true, selected: null, error: null });
     try {
-      const item = await inventoryApi.getItem(skuCode);
+      const item = await inventoryApi.getItem(skuCode, brand);
       // Guard against a late response for a drawer the user already dismissed:
       // closeItem clears detailLoading, so if it is no longer set the request
       // was abandoned and its result must not reopen the panel.

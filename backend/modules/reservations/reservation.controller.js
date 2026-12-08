@@ -114,6 +114,19 @@ const deductStockAtomic = async (product, wantQty, session = null, ctx = null) =
     );
     if (updated) {
       product.availableForSale = updated.availableForSale;
+      /*
+       * THE OTHER TWO COUNTERS, FROM THE SAME COMMITTED DOCUMENT.
+       *
+       * Only `availableForSale` used to be carried back, because only it was
+       * read afterwards. recordStockMovement() now captures the position this
+       * mutation moved the SKU through (utils/dualWrite.js), and it takes that
+       * position off this object — so a counter left at the value it held
+       * BEFORE the write would be stored as though it were the committed
+       * post-state. `updated` is the document as the database returned it, so
+       * all three come from one atomic read-after-write.
+       */
+      product.totalAvailableQuantity = updated.totalAvailableQuantity;
+      product.bookedQuantity = updated.bookedQuantity;
       // Dual-write: a partial fill is still an allocation. `take` rather than
       // `wantQty` — the ledger records what actually moved.
       await recordStockMovement({

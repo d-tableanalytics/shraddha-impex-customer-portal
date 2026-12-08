@@ -5,6 +5,7 @@ import { recomputeHealthForSkus } from '../modules/inventory/health.service.js';
 import StockMovement from '../models/StockMovement.js';
 import { activeLedgerQueue, activeLedgerSession, ledgerPostingMode } from './ledgerDeferral.js';
 import StockOutbox from '../models/StockOutbox.js';
+import { effectOfType } from './stockTrail.js';
 
 /**
  * Dual-write adapter (IMS Module M3).
@@ -180,6 +181,63 @@ export const recordStockMovement = async (input) => {
   const session = activeLedgerSession();
   const queue = activeLedgerQueue();
 
+  /**
+   * THE COMMITTED POSITION, derived once and stored with the intent.
+   *
+   * `input.product` is the document the primitive just wrote: every stock
+   * primitive in utils/stockLedger.js updates with `{ new: true }` and assigns
+   * the result back onto it, so these three counters are the post-state as the
+   * database committed it — not the read that preceded the write. That is the
+   * distinction between a durable record and a stale one, and it is the reason
+   * this is computed here rather than at eight call sites.
+   *
+   * The "before" is derived by UNDOING the movement lines through the same
+   * rule the replay uses (effectOfType), so the captured pair and the
+   * reconstructed pair can never disagree about what a RESERVE does.
+   *
+   * Null unless all three counters are present: a partial position is worse
+   * than none, because the screen would print it as fact.
+   */
+  const positionOf = () => {
+    const p = input.product;
+    const available = p?.availableForSale;
+    const physical = p?.totalAvailableQuantity;
+    /*
+     * RESERVED IS DERIVED, NOT READ.
+     *
+     * The primitives update the product with `{ new: true }` and assign the
+     * result back, but not every one of them assigns `bookedQuantity`:
+     * reserveStock refreshes availability and on-hand and leaves the in-memory
+     * booked count at whatever it was before the write. Reading it here
+     * captured a reserved-after of 0 on a booking that had just reserved ten,
+     * and a reserved-before of -10 — figures that are not merely wrong but
+     * impossible.
+     *
+     * `available = onHand - reserved` holds as a delta rule across every
+     * primitive (see utils/stockTrail.js, which replays on exactly that
+     * identity), so the two counters that ARE refreshed determine the third.
+     * Deriving it is therefore not an approximation; it is the same arithmetic
+     * the ledger is built on, applied to two values known to be committed.
+     */
+    if (![available, physical].every(Number.isFinite)) return null;
+    const moved = lines.reduce((acc, m) => {
+      const e = effectOfType(m.movementType, m.quantity);
+      return { available: acc.available + e.available, physical: acc.physical + e.onHand };
+    }, { available: 0, physical: 0 });
+
+    const availableBefore = available - moved.available;
+    const physicalBefore = physical - moved.physical;
+    return {
+      availableBefore,
+      availableAfter: available,
+      physicalBefore,
+      physicalAfter: physical,
+      reservedBefore: physicalBefore - availableBefore,
+      reservedAfter: physical - available,
+    };
+  };
+  const position = positionOf();
+
   let row;
   try {
     // THE DURABLE INTENT, written before anything is posted. Inside a
@@ -198,6 +256,7 @@ export const recordStockMovement = async (input) => {
         referenceType: input.referenceType ?? null,
         referenceId: input.referenceId ?? null,
         note: input.note ?? null,
+        position,
         actor: input.actor?._id ?? null,
         // The instant the stock moved. See models/StockOutbox.js.
         effectiveDate: new Date(),

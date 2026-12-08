@@ -87,6 +87,40 @@ const stockOutboxSchema = new mongoose.Schema(
       endpoint: { type: String, default: null },
       ipAddress: { type: String, default: null },
       userAgent: { type: String, default: null },
+      /**
+       * THE POSITION THIS OPERATION MOVED THE SKU THROUGH, captured from the
+       * COMMITTED document at the moment of the mutation.
+       *
+       * The ledger stores two balances and neither is the one a Sales user
+       * reads: a PHYSICAL movement carries on-hand, an ALLOCATION movement
+       * carries booked. "Available" existed nowhere as a stored fact, so the
+       * Activity Log reconstructed it by replaying every movement backwards
+       * from the product document — exact where the ledger is complete, and
+       * silently approximate where it is not. On this deployment it is not:
+       * 350 order lines have no movements at all.
+       *
+       * So the figure is captured here instead, where it is known for certain.
+       * The stock primitives update with `{ new: true }` and assign the result
+       * back, so the product handed to recordStockMovement() holds the
+       * COMMITTED post-state rather than the read that preceded the write —
+       * which is the difference between a durable record and a guess.
+       *
+       * Written inside the caller's transaction with the rest of this row, so
+       * the position and the mutation it describes commit together.
+       *
+       * Null on rows written before this field existed, and on any call whose
+       * product document did not carry the three counters. Reconstruction
+       * remains the fallback for those; it is no longer the mechanism.
+       */
+      position: {
+        type: {
+          availableBefore: Number, availableAfter: Number,
+          physicalBefore: Number, physicalAfter: Number,
+          reservedBefore: Number, reservedAfter: Number,
+          _id: false,
+        },
+        default: null,
+      },
       movements: {
         type: [{
           movementType: String,

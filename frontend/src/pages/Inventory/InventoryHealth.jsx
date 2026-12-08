@@ -406,7 +406,7 @@ export const InventoryHealth = () => {
                 {!filtering && items.map((h) => (
                   <tr
                     key={`${h.brand}-${h.skuCode}`}
-                    onClick={() => openItem(h.skuCode)}
+                    onClick={() => openItem(h.skuCode, h.brand)}
                     className={`transition-colors cursor-pointer ${
                       picked.has(h.skuCode) ? 'bg-primary-50/60' : 'hover:bg-slate-50'
                     }`}

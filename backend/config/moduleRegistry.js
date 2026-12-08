@@ -791,6 +791,44 @@ export const MODULES = [
         actions: { edit: ['hold_o2d'] },
       },
       {
+        /**
+         * WHO DOES THIS STAGE — the PC's cell, and a capability rather than a
+         * screen: the Assign / Reassign / Unassign controls live on the stage
+         * timeline inside Order 360.
+         *
+         * Split out of `orders.edit` (`work_o2d_stage`), which answered both
+         * "may you complete a stage" and "may you hand one to somebody else".
+         * Those are different trusts: every FMS doer role holds the first, and
+         * the brief reserves the second for the Process Coordinator.
+         *
+         * ⚠ NO `legacyEdit`, UNLIKE EVERY OTHER SPLIT IN THIS FILE. A legacy
+         * admitter preserves access on the day a key is split, which is exactly
+         * right when the split is for clarity — and exactly wrong here, where
+         * the point IS to withdraw the access. `work_o2d_stage` must not open
+         * this door.
+         */
+        key: 'assignment',
+        label: 'FMS Task Assignment',
+        path: null,
+        actions: { edit: ['assign_o2d_stage'] },
+      },
+      {
+        /**
+         * Working a stage that is assigned to somebody else. The FMS twin of
+         * `work_queue.on_behalf`, and the Work Queue key ADMITS here so the PC
+         * role gains this the day it ships, with no role migration — the same
+         * `legacy<Action>` mechanism described at the top of this file.
+         *
+         * It widens whose stage, not what may be done to it: the completion
+         * still runs every ordering, evidence and SLA rule.
+         */
+        key: 'on_behalf',
+        label: 'Act on Behalf of Assignee',
+        path: null,
+        actions: { edit: ['act_on_behalf_o2d'] },
+        legacyEdit: ['act_on_behalf_work_queue'],
+      },
+      {
         key: 'analytics',
         label: 'Delay Analytics',
         path: '/fms/o2d/analytics',

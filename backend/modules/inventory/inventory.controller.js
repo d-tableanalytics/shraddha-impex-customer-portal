@@ -422,23 +422,117 @@ export const listItems = async (req, res, next) => {
 };
 
 /**
+ * THE ONE PRODUCT A REQUEST ABOUT `:sku` MEANS.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THIS EXISTS
+ * ---------------------------------------------------------------------------
+ *
+ * A SKU code is NOT unique on its own. The unique index is `{ brand, skuCode }`
+ * (models/Product.js), the Add form warns when a code is already claimed by
+ * another brand (`checkSkuAvailable` -> `otherBrands`), and `deleteItem` and
+ * `renameItemCode` below both REFUSE to act without a brand, in as many words:
+ * "a code can exist under more than one".
+ *
+ * The read and edit handlers did not. They asked
+ *
+ *     Product.findOne({ skuCode: req.params.sku, brand: { $in: allowedBrands } })
+ *
+ * which answers with whichever document the index yields first. For a code held
+ * by two brands that is a coin toss, and `updatePlanning` then WROTE to the
+ * product it won — so editing the Ko-ken SKU's MSIL code could move the BIX
+ * product's code instead, leaving both wrong and the response reporting the
+ * brand the caller never asked for.
+ *
+ * That is worse than a stale read, because the master is where every other
+ * screen now reads the code from (utils/msilResolver.js resolves bookings,
+ * indents, documents and mails against it). One mis-targeted write propagates
+ * to every record of the brand it landed on.
+ *
+ * ---------------------------------------------------------------------------
+ * THE RULE
+ * ---------------------------------------------------------------------------
+ *
+ *   brand given      -> that brand, or 404. Checked against the caller's own
+ *                       brand access first, so naming a brand they may not see
+ *                       is a 404 like any other, never a probe.
+ *   brand omitted,
+ *     one match      -> that one. This is almost every SKU, and the reason the
+ *                       brand stays OPTIONAL rather than required: making it
+ *                       mandatory would break every existing caller for a
+ *                       hazard that does not apply to them.
+ *     several        -> 400, naming the brands. Refusing is the whole point:
+ *                       picking one silently is the defect.
+ *     none           -> 404.
+ *
+ * `resolveBrand` in adjustment.controller.js is the STRICTER sibling of this:
+ * the adjust and pricing endpoints make the brand mandatory outright. They
+ * could, because they were written with it; the handlers here could not,
+ * because callers without a brand already existed and a code only one brand
+ * holds has no ambiguity to resolve. Both answer 404 rather than 403 for a brand the
+ * caller may not see, for the same reason.
+ *
+ * Returns the mongoose DOCUMENT (for the handler that saves it) or a lean
+ * object, and `null` once it has already answered on `res`.
+ */
+const resolveRequestedSku = async (req, res, { lean = false } = {}) => {
+  const brands = allowedBrands(req.user);
+  const skuCode = req.params.sku;
+  const asked = asString(req.query?.brand) ?? asString(req.body?.brand);
+
+  if (asked) {
+    // Brand access first: an unauthorised brand answers 404, exactly as an
+    // unknown SKU does, so this cannot be used to learn which brands exist.
+    if (!canAccessBrand(req.user, asked)) {
+      res.status(404).json({ success: false, message: 'Product not found' });
+      return null;
+    }
+    // Matched against the caller's own canonical names rather than the string
+    // as typed, so 'koken', 'Koken' and the brand key all find the same brand.
+    const match = brands.find((b) => b.toLowerCase() === String(asked).toLowerCase());
+    const q = Product.findOne({ skuCode, brand: match ?? asked });
+    const doc = lean ? await q.lean() : await q;
+    if (!doc) {
+      res.status(404).json({ success: false, message: 'Product not found' });
+      return null;
+    }
+    return doc;
+  }
+
+  // No brand named. Read every candidate the caller may see rather than one, so
+  // an ambiguous code can be DETECTED instead of silently resolved.
+  const q = Product.find({ skuCode, brand: { $in: brands } });
+  const found = lean ? await q.lean() : await q;
+
+  if (found.length === 0) {
+    res.status(404).json({ success: false, message: 'Product not found' });
+    return null;
+  }
+  if (found.length > 1) {
+    res.status(400).json({
+      success: false,
+      message: `Give the brand of the SKU — ${skuCode} exists under `
+        + `${found.map((p) => p.brand).join(' and ')}.`,
+    });
+    return null;
+  }
+  return found[0];
+};
+
+/**
  * GET /api/v1/inventory/items/:sku
  * Single item detail. Answers 404 rather than 403 for a brand the caller cannot
  * see, so the endpoint cannot be used to probe which SKUs exist.
+ *
+ * `?brand=` is optional and disambiguates a code two brands share — see
+ * resolveRequestedSku().
  */
 export const getItem = async (req, res, next) => {
   try {
-    const brands = allowedBrands(req.user);
-    const doc = await Product.findOne({
-      skuCode: req.params.sku,
-      brand: { $in: brands },
-    }).lean();
+    const doc = await resolveRequestedSku(req, res, { lean: true });
+    if (!doc) return undefined;
 
-    if (!doc) {
-      return res.status(404).json({ success: false, message: 'Product not found' });
-    }
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: shapeItem(doc, {
         showMsil: msilAppliesTo(req.user),
@@ -479,14 +573,11 @@ export const getItem = async (req, res, next) => {
 export const getItemBookings = async (req, res, next) => {
   try {
     const brands = allowedBrands(req.user);
-    const doc = await Product.findOne(
-      { skuCode: req.params.sku, brand: { $in: brands } },
-      'skuCode brand description availableForSale bookedQuantity totalAvailableQuantity',
-    ).lean();
-
-    if (!doc) {
-      return res.status(404).json({ success: false, message: 'Product not found' });
-    }
+    // Disambiguated like getItem: the panel reports a brand and a product name
+    // beside the split, and reporting the wrong brand's is how a reader
+    // concludes the figures belong to the product they were looking at.
+    const doc = await resolveRequestedSku(req, res, { lean: true });
+    if (!doc) return undefined;
 
     const split = await bifurcateSku(doc.skuCode, brands);
 
@@ -519,18 +610,17 @@ export const getItemBookings = async (req, res, next) => {
  * Maintains the planning INPUTS. Deliberately cannot touch a balance field
  * (BR-03) — those move only through the stock ledger, and letting them be set
  * here would recreate exactly the inconsistency the audit found.
+ *
+ * `brand` in the body is honoured and NOT guessed. This handler WRITES, so
+ * resolving an ambiguous code to "whichever product came back first" put the
+ * edit on a different brand's product — see resolveRequestedSku() for what that
+ * cost. `brand` is already in PLANNING_FIELDS' blind spot (it is not settable),
+ * so sending it only ever selects which product is being edited.
  */
 export const updatePlanning = async (req, res, next) => {
   try {
-    const brands = allowedBrands(req.user);
-    const doc = await Product.findOne({
-      skuCode: req.params.sku,
-      brand: { $in: brands },
-    });
-
-    if (!doc) {
-      return res.status(404).json({ success: false, message: 'Product not found' });
-    }
+    const doc = await resolveRequestedSku(req, res);
+    if (!doc) return undefined;
 
     const updates = {};
     const errors = [];
@@ -1016,12 +1106,11 @@ export const createItem = async (req, res, next) => {
  */
 export const getItemReferences = async (req, res, next) => {
   try {
-    const brands = allowedBrands(req.user);
-    const product = await Product.findOne(
-      { skuCode: req.params.sku, brand: { $in: brands } },
-      'skuCode brand status',
-    ).lean();
-    if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
+    // Same disambiguation as getItem: this reports what would break if the SKU
+    // were deleted, and reporting it for the WRONG brand's product is how a
+    // delete gets confirmed on the strength of another product's references.
+    const product = await resolveRequestedSku(req, res, { lean: true });
+    if (!product) return undefined;
 
     const refs = await skuReferences({ skuCode: product.skuCode, brand: product.brand });
     res.status(200).json({ success: true, skuCode: product.skuCode, brand: product.brand, ...refs });

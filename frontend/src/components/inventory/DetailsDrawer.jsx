@@ -100,13 +100,13 @@ export const DetailsDrawer = ({
     let cancelled = false;
     setBookings(null);
     inventoryApi
-      .getItemBookings(code)
+      .getItemBookings(code, product?.brand ?? null)
       .then((data) => { if (!cancelled) setBookings(data); })
       // Silent: a SKU nobody has booked and an endpoint this reader may not
       // call look the same from here, and both mean "show nothing".
       .catch(() => { if (!cancelled) setBookings(null); });
     return () => { cancelled = true; };
-  }, [isOpen, product?.code, canSeeBookings]);
+  }, [isOpen, product?.code, product?.brand, canSeeBookings]);
 
   // Content follows the SKU CODE, not the product object: the same SKU reopened
   // from a re-rendered row must not refetch, and a different SKU must not show

@@ -179,24 +179,24 @@ export const correlationKeyOf = (record, workflowType = null) => {
   const d = record.details || {};
 
   // A status change is one event; each gets its own group, keyed on its id.
-  if (stage === STAGES.DISPATCH) return { stage, key: `status::${record.id}` };
+  if (stage === STAGES.DISPATCH) return { stage, booking: null, key: `status::${record.id}` };
 
   const booking = normaliseReference(
     d.bookingId
     || (['booking', 'order'].includes(record.referenceType) ? record.referenceNumber : null)
     || d.indentNumber,
   );
-  if (booking) return { stage, key: `${booking}::${stage}::${record.skuCode ?? ''}` };
+  if (booking) return { stage, booking, key: `${booking}::${stage}::${record.skuCode ?? ''}` };
 
   // A ledger posting with no booking behind it — an import, an adjustment, a
   // count. The batch is the transaction: every movement posted together came
   // from one action by one person.
-  if (record.batchId) return { stage, key: `batch::${record.batchId}::${record.skuCode ?? ''}` };
+  if (record.batchId) return { stage, booking, key: `batch::${record.batchId}::${record.skuCode ?? ''}` };
 
   const reservation = d.reservationId || (record.referenceType === 'reservation' ? record.referenceNumber : null);
-  if (reservation) return { stage, key: `res::${reservation}::${stage}` };
+  if (reservation) return { stage, booking, key: `res::${reservation}::${stage}` };
 
-  return { stage, key: `solo::${record.id}` };
+  return { stage, booking, key: `solo::${record.id}` };
 };
 
 /**
@@ -243,14 +243,191 @@ export const parentRank = (record) => {
  * @param {object[]} records  sorted newest-first
  * @param {Map}      [workflows]  batchId → workflowType, for ledger rows
  */
+/**
+ * How far from a ledger batch a business event may sit and still be the same
+ * operation.
+ *
+ * The audit entry is written in the same request as the posting it describes,
+ * so the real gap is sub-second: 0.3s for the BO-2026-000240 allocation, 0.6s
+ * for its amendment, 0.7s for its PO raise. Five minutes is far beyond any of
+ * those and far inside the gap between two deliberate acts by a person, which
+ * is what this has to keep apart.
+ *
+ * It is a BOUND, not an identity. Identity is the batch id; time only decides
+ * which batch an un-keyed historical row belongs to, and only among batches
+ * that already agree on booking, stage and SKU.
+ */
+const MATCH_WINDOW_MS = 5 * 60 * 1000;
+
+/** Two candidate batches this close together cannot be told apart by time. */
+const AMBIGUITY_MS = 1000;
+
+/**
+ * Attach correlation metadata to a flat, already-sorted list of records.
+ *
+ * MUTATES NOTHING AND DROPS NOTHING: returns a new array, same length, same
+ * order, each record carrying `correlation`. Callers that want the flat feed
+ * (the Stock Ledger, the export, every existing API consumer) use it exactly as
+ * before; the Activity Log reads `correlation` and nests.
+ *
+ * ===========================================================================
+ * IDENTITY IS THE LEDGER BATCH, NOT THE BOOKING
+ * ===========================================================================
+ *
+ * This used to key every row on `booking::stage::sku`. That key has no notion
+ * of WHICH amendment, so every edit ever made to one SKU on one booking landed
+ * in a single group for all time — and a group reports the net of its members.
+ *
+ * BO-2026-000240 / 14300G-14 was amended twice on 7 December: up from 10 to 20
+ * (ISSUE -10, 305 -> 295) and back down to 10 (ADJUSTMENT +10, 295 -> 305).
+ * Both movements are real, both are in the ledger, and both landed in one
+ * group whose net is zero — so the Activity Log printed one row reading
+ * "No change, 305 -> 305" and hid two genuine stock movements inside it. That
+ * is the single most dangerous thing this screen can say, because "No change"
+ * is a positive claim that nothing moved.
+ *
+ * A ledger batch is the durable identifier for one business operation: one
+ * outbox row posts one batch, and every movement in it was written by one act.
+ * So batches define the groups, and nothing that happened separately can be
+ * merged into one row by accident.
+ *
+ * ===========================================================================
+ * BUSINESS EVENTS CARRY NO BATCH, SO THEY ARE MATCHED ON EVIDENCE
+ * ===========================================================================
+ *
+ * An audit entry, a booking row and a status event have no batch id — they are
+ * written by a different part of the system. They are attached to the batch
+ * that agrees with them on booking, stage and SKU and is NEAREST IN TIME,
+ * within MATCH_WINDOW_MS.
+ *
+ * Time is the tie-break, never the identity: candidates are already restricted
+ * to the same booking, stage and SKU, so the only question left is which of
+ * that booking's operations this row describes, and the answer is the one it
+ * was written beside. Where two candidates are closer together than
+ * AMBIGUITY_MS the row is attached to the nearer one and FLAGGED
+ * `ambiguous: true` rather than silently guessed — a historical record with no
+ * reliable identifier should say that it has none.
+ *
+ * A business event with no candidate batch stays in its own group, which is
+ * correct: either nothing moved (a status change) or the movement is missing
+ * (see claimsStockMovement).
+ *
+ * @param {object[]} records  sorted newest-first
+ * @param {Map}      [workflows]  batchId → workflowType, for ledger rows
+ */
 export const correlate = (records, workflows = new Map()) => {
+  const at = (r) => new Date(r.at).getTime();
+
+  /*
+   * PASS 1 — the operations. One ledger batch per SKU is one operation; a
+   * batch that touched two SKUs is two rows on this screen, which is what a
+   * per-SKU log must show.
+   */
+  const operations = new Map();
+  for (const record of records) {
+    if (!record.batchId) continue;
+    const key = `op::${record.batchId}::${record.skuCode ?? ''}`;
+    const stage = stageOf(record, workflows.get(record.batchId) || null);
+    const existing = operations.get(key);
+    if (existing) {
+      // The operation's instant is its EARLIEST movement: the batch was posted
+      // at one moment and later members are the same write.
+      if (at(record) < existing.at) existing.at = at(record);
+      continue;
+    }
+    operations.set(key, {
+      key,
+      stage,
+      at: at(record),
+      booking: normaliseReference(
+        record.details?.bookingId
+        || (['booking', 'order'].includes(record.referenceType) ? record.referenceNumber : null)
+        || record.details?.indentNumber,
+      ),
+      skuCode: record.skuCode ?? '',
+    });
+  }
+
+  /*
+   * PASS 2 — place every record. A row with a batch belongs to its own batch,
+   * by construction. A row without one is matched, or keeps its own group.
+   */
   const groups = new Map();
+  const ambiguousKeys = new Set();
 
   const tagged = records.map((record) => {
-    const { key, stage } = correlationKeyOf(record, workflows.get(record.batchId) || null);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(record);
-    return { record, key, stage };
+    if (record.batchId) {
+      const key = `op::${record.batchId}::${record.skuCode ?? ''}`;
+      const stage = operations.get(key)?.stage
+        ?? stageOf(record, workflows.get(record.batchId) || null);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(record);
+      return { record, key, stage, ambiguous: false };
+    }
+
+    const own = correlationKeyOf(record, null);
+    const stage = own.stage;
+
+    // A status change is its own event and is never folded into a batch.
+    if (stage === STAGES.DISPATCH || !own.booking) {
+      if (!groups.has(own.key)) groups.set(own.key, []);
+      groups.get(own.key).push(record);
+      return { record, key: own.key, stage, ambiguous: false };
+    }
+
+    const when = at(record);
+    /*
+     * Candidates are decided by IDENTITY — booking, stage, SKU — and not by
+     * time. Time is applied below, and only when identity leaves more than one
+     * answer.
+     *
+     * The window deliberately does NOT filter here. A business event and the
+     * movement it describes can sit far apart on the clock for honest reasons:
+     * an order row backdated to the day the customer ordered, a settlement job
+     * posting a release days after the booking it belongs to, an import stamped
+     * with an effective date of its own. Filtering those out would detach a row
+     * from the only operation it could possibly belong to and leave it
+     * reporting no availability at all — which is how this screen loses
+     * figures it genuinely has.
+     */
+    const candidates = [...operations.values()].filter((op) =>
+      op.stage === stage
+      && op.booking === own.booking
+      && (!record.skuCode || !op.skuCode || op.skuCode === record.skuCode));
+
+    if (candidates.length === 0) {
+      if (!groups.has(own.key)) groups.set(own.key, []);
+      groups.get(own.key).push(record);
+      return { record, key: own.key, stage, ambiguous: false };
+    }
+
+    /*
+     * ONE candidate is the answer, however far away it sits: identity already
+     * settled it and there is nothing to choose between.
+     *
+     * SEVERAL candidates mean the booking was worked more than once at this
+     * stage — amended twice, released in two passes — and the row describes
+     * exactly one of them. The nearest in time is that one: the audit entry is
+     * written in the same request as the posting it narrates, sub-second away,
+     * while two deliberate acts by a person are minutes or hours apart.
+     */
+    candidates.sort((a, b) => Math.abs(a.at - when) - Math.abs(b.at - when));
+    const best = candidates[0];
+    const runnerUp = candidates[1];
+    /*
+     * Flagged, not guessed. Two candidates equally close, or a winner further
+     * away than any audit entry is ever written from its own posting, means the
+     * evidence does not actually identify which operation this row belongs to.
+     * The screen says so rather than presenting a coin toss as a fact.
+     */
+    const ambiguous = Boolean(runnerUp)
+      && (Math.abs(Math.abs(runnerUp.at - when) - Math.abs(best.at - when)) < AMBIGUITY_MS
+        || Math.abs(best.at - when) > MATCH_WINDOW_MS);
+    if (ambiguous) ambiguousKeys.add(best.key);
+
+    if (!groups.has(best.key)) groups.set(best.key, []);
+    groups.get(best.key).push(record);
+    return { record, key: best.key, stage, ambiguous };
   });
 
   // The parent of each group: highest rank, and on a tie the OLDEST row, which
@@ -266,7 +443,7 @@ export const correlate = (records, workflows = new Map()) => {
     parentOf.set(key, best);
   }
 
-  return tagged.map(({ record, key, stage }) => {
+  return tagged.map(({ record, key, stage, ambiguous }) => {
     const parent = parentOf.get(key);
     const members = groups.get(key);
     return {
@@ -278,6 +455,9 @@ export const correlate = (records, workflows = new Map()) => {
         // Null on a parent, so a renderer can test one field rather than two.
         parentId: parent === record ? null : parent.id,
         size: members.length,
+        // True when this row could not be attached to one operation on the
+        // evidence available. Rendered, never hidden.
+        ambiguous: ambiguous || ambiguousKeys.has(key),
       },
     };
   });
@@ -344,10 +524,28 @@ export const claimsStockMovement = (record) => {
   if (record.source === 'audit') return AUDIT_MOVES_STOCK.has(stage);
 
   if (record.activityType === 'BOOKING_CREATED' || record.activityType === 'PO_RAISED') {
-    // A booking that confirmed nothing from stock reserved nothing. Its units
-    // all went to an indent, and there is no movement for the ledger to be
-    // missing.
-    return Number(record.details?.confirmedQty ?? 0) > 0;
+    /*
+     * A booking that confirmed nothing from stock reserved nothing. Its units
+     * all went to an indent, and there is no movement for the ledger to be
+     * missing.
+     *
+     * READ THE AT-CONFIRMATION FIGURE, NEVER THE LIVE COLUMN. `confirmedQty`
+     * on an order row grows when an indent allocation tops the line up months
+     * later, so a line that covered nothing on the day reads as fully covered
+     * today. Taking that as evidence of a confirmation-time movement is how
+     * BO-2026-000240 came to report the ledger as missing an entry for a
+     * deduction that correctly never happened: the units were on the indent in
+     * November and did not leave stock until December, where the ledger
+     * records them exactly.
+     *
+     * `originalConfirmedQty` is supplied by describeBookingCreated(); the
+     * fallback keeps every pre-existing caller and every historical record
+     * working unchanged.
+     */
+    const atConfirmation = record.details?.originalConfirmedQty
+      ?? record.details?.confirmedQty
+      ?? 0;
+    return Number(atConfirmation) > 0;
   }
 
   return false;

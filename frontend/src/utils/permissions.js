@@ -103,6 +103,15 @@ export const PERMISSIONS = {
   EXIT_O2D: "exit_o2d",
   VIEW_O2D_ANALYTICS: "view_o2d_analytics",
   MANAGE_O2D_MASTERS: "manage_o2d_masters",
+  /**
+   * The Process Coordinator's two FMS keys. MIRRORS backend/config/permissions.js,
+   * where the reasoning for each is written out. FMS itself is Employee-Portal
+   * only; the keys are mirrored here for the same reason the Sales Desk key is -
+   * this file is what the role matrix compiles against, and a key missing from
+   * it is a grant this portal would silently drop when a role is saved.
+   */
+  ASSIGN_O2D_STAGE: "assign_o2d_stage",
+  ACT_ON_BEHALF_O2D: "act_on_behalf_o2d",
   // Work Queue. MIRRORS backend/config/permissions.js.
   VIEW_WORK_QUEUE: "view_work_queue",
   CREATE_WORK_QUEUE_TASK: "create_work_queue_task",
@@ -217,6 +226,10 @@ export const FALLBACK_ROLE_PERMISSIONS = {
     PERMISSIONS.ACT_ON_BEHALF_WORK_QUEUE,
     PERMISSIONS.VIEW_O2D,
     PERMISSIONS.WORK_O2D_STAGE,
+    // The same two capabilities on the FMS side: scheduling a stage, and
+    // working one that is somebody else's.
+    PERMISSIONS.ASSIGN_O2D_STAGE,
+    PERMISSIONS.ACT_ON_BEHALF_O2D,
   ],
   Billing: [
     ...PORTAL_BASICS,

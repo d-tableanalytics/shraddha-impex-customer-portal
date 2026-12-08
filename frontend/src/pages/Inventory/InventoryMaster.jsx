@@ -166,6 +166,16 @@ const DetailPanel = ({
 
   const handleSave = () => {
     onSave({
+      /*
+       * WHICH PRODUCT THIS SAVE IS FOR, not a field being set.
+       *
+       * A SKU code is unique only per brand, and this payload is what moves the
+       * MSIL code — the field every booking, indent and document now reads back
+       * from the master. Sent without a brand, a code two brands share left the
+       * server to pick one, so the edit could land on the other brand's
+       * product. `brand` is not in PLANNING_FIELDS, so it only ever selects.
+       */
+      brand: item.brand,
       description: form.description || null,
       uom: form.uom,
       leadTime: Number(form.leadTime),
@@ -586,7 +596,7 @@ export const InventoryMaster = () => {
       const res = await inventoryApi.renameSkuCode(from, selected.brand, nextCode);
       toast.success(res.message || `${from} is now ${res.to}.`);
       await fetchItems();
-      await openItem(res.to);
+      await openItem(res.to, res.brand ?? selected.brand);
     } catch (err) {
       // The refusal explains what holds the code — it is long on purpose and
       // worth reading, so it stays up longer than a normal toast.
@@ -830,7 +840,7 @@ export const InventoryMaster = () => {
                 {!filtering && items.map((item) => (
                   <tr
                     key={item.id}
-                    onClick={() => openItem(item.skuCode)}
+                    onClick={() => openItem(item.skuCode, item.brand)}
                     className={`transition-colors cursor-pointer ${
                       picked.has(item.skuCode) ? 'bg-primary-50/60' : 'hover:bg-slate-50'
                     }`}
@@ -1030,7 +1040,7 @@ export const InventoryMaster = () => {
           onClose={() => setAddOpen(false)}
           // Straight into the panel: the point of adding a SKU is usually to
           // finish describing it, and a toast that vanishes is not a next step.
-          onCreated={(item) => { fetchItems(); openItem(item.skuCode); }}
+          onCreated={(item) => { fetchItems(); openItem(item.skuCode, item.brand); }}
         />
       )}
 

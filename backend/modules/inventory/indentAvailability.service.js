@@ -29,6 +29,7 @@
 
 import Reservation from '../../models/Reservation.js';
 import StockBalance from '../../models/StockBalance.js';
+import { currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 import Order from '../../models/Order.js';
 import User from '../../models/User.js';
 import AuditLog from '../../models/AuditLog.js';
@@ -876,10 +877,22 @@ const notifyMaterialInward = async ({ skus, inwardBySku, reference, exclude = []
   }
 
   const now = new Date();
+  /*
+   * The Inventory Master's CURRENT Maruti codes for every open line on this
+   * run, in one query shared by every customer's mail.
+   *
+   * The reservation's own `msilCode` is a snapshot taken when the indent was
+   * raised, and an indent can sit open for months — exactly the window in which
+   * a code gets corrected. The support copy of this mail renders an MSIL column
+   * (see indentMail.js), so it was quoting superseded codes to the people who
+   * work indents. A mail being SENT NOW is a newly generated document and
+   * resolves, like every other one; see utils/msilResolver.js.
+   */
+  const msilNow = await currentMsilCodes(open);
   for (const { customer, lines } of byCustomer.values()) {
     const rows = lines.map((l) => ({
       skuCode: l.skuCode,
-      msilCode: l.msilCode,
+      msilCode: resolveMsil(msilNow, l),
       quantity: l.quantity,
       receivedQty: inwardBySku.get(l.skuCode) ?? 0,
       availableQty: availableBySku.get(l.skuCode) ?? 0,

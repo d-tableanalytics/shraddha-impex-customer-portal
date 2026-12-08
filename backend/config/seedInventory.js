@@ -31,6 +31,22 @@ const DEFAULT_REASON_CODES = [
   { code: 'DATA_ENTRY', label: 'Data Entry Error', group: 'Correction', direction: 'Both' },
   { code: 'SYSTEM_MIGRATION', label: 'System Migration', group: 'Correction', direction: 'Both' },
   { code: 'REVERSAL', label: 'Reversal', group: 'Correction', direction: 'Both' },
+  /*
+   * A BOOKING AMENDMENT IS NOT A WAREHOUSE CORRECTION.
+   *
+   * Reducing an already-committed booking credits units back to availability
+   * (utils/stockLedger.js adjustConsumedQty). That used to be posted under
+   * DATA_ENTRY - "Data Entry Error" - which says a person mistyped something
+   * and a stock keeper fixed it. Nothing of the sort happened: a customer
+   * changed their order and the commitment was walked back.
+   *
+   * The distinction is not cosmetic. DATA_ENTRY sits in the Correction group
+   * alongside miscounts and mislabelled bins, so every booking amendment was
+   * landing in the bucket an auditor reads as "somebody got it wrong", and a
+   * genuine warehouse correction could not be told from an ordinary commercial
+   * change. Its own group is what makes both answerable.
+   */
+  { code: 'BOOKING_AMENDMENT', label: 'Booking Amendment', group: 'Booking', direction: 'Both' },
   { code: 'SAMPLE', label: 'Sample', group: 'Non-Sale Issue', direction: 'Negative' },
   { code: 'WARRANTY', label: 'Warranty Replacement', group: 'Non-Sale Issue', direction: 'Negative' },
   { code: 'INTERNAL_USE', label: 'Internal Use', group: 'Non-Sale Issue', direction: 'Negative' },

@@ -37,7 +37,7 @@ import { bookingStatusOf, stageLabel, stageIndex } from '../../utils/bookingLife
 import User from '../../models/User.js';
 import { QTY_EDIT_ACTIONS } from '../sales/sales.controller.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
-import { stampCurrentMsil } from '../../utils/msilResolver.js';
+import { stampCurrentMsil, currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 
 // Pass `user` to restrict the lookup to that user's permitted brands, so a
 // product they cannot access resolves to null instead of being orderable by id.
@@ -72,6 +72,19 @@ const deductStockAtomic = async (product, wantQty, session = null, ctx = null) =
     );
     if (updated) {
       product.availableForSale = updated.availableForSale;
+      /*
+       * THE OTHER TWO COUNTERS, FROM THE SAME COMMITTED DOCUMENT.
+       *
+       * Only `availableForSale` used to be carried back, because only it was
+       * read afterwards. recordStockMovement() now captures the position this
+       * mutation moved the SKU through (utils/dualWrite.js), and it takes that
+       * position off this object — so a counter left at the value it held
+       * BEFORE the write would be stored as though it were the committed
+       * post-state. `updated` is the document as the database returned it, so
+       * all three come from one atomic read-after-write.
+       */
+      product.totalAvailableQuantity = updated.totalAvailableQuantity;
+      product.bookedQuantity = updated.bookedQuantity;
       // Dual-write: a partial fill is still an allocation. `take` rather than
       // `wantQty` — the ledger records what actually moved.
       await recordStockMovement({
@@ -865,8 +878,27 @@ export const cancelBooking = async (req, res, next) => {
 
     // Read from the lines as they were before this cancellation wrote them.
     const statusBeforeCancel = bookingStatusOf(current);
-    const released = settled.map((row) => ({
+    /*
+     * TWO COPIES, BECAUSE THEY ANSWER TWO DIFFERENT QUESTIONS.
+     *
+     * `releasedAtTheTime` keeps each row's STAMPED code and goes into the audit
+     * entry: the audit trail records what was said when it was said, and
+     * msilResolver.js lists it among the things deliberately never resolved.
+     *
+     * `released` resolves against the Inventory Master and goes to the CALLER.
+     * It was the same array as the audit copy, so the cancellation response —
+     * and the toast and any client that reads it — quoted a Maruti code the
+     * master may have changed months ago. A response is an operational view,
+     * not a record, and operational views show the current code.
+     */
+    const releasedAtTheTime = settled.map((row) => ({
       skuCode: row.skuCode, quantity: row.confirmedQty || 0, msilCode: row.msilCode,
+    }));
+    const msilNow = await currentMsilCodes(settled);
+    const released = settled.map((row) => ({
+      skuCode: row.skuCode,
+      quantity: row.confirmedQty || 0,
+      msilCode: resolveMsil(msilNow, row),
     }));
     const releasedSkus = new Set(settled.map((row) => row.skuCode));
 
@@ -882,7 +914,8 @@ export const cancelBooking = async (req, res, next) => {
         meta: {
           orderId: orderNumber,
           units,
-          lines: released,
+          // The stamped copy — see the note where these two are built.
+          lines: releasedAtTheTime,
           // The stock-release record: why, when, and which indents the released
           // units had been allocated from (inward allocations on these lines).
           reason: reason || `Cancelled by ${byName}`,

@@ -555,12 +555,27 @@ const detailsOf = ({
   // `previousPrice`/`updatedPrice` are INR per piece, and null means NO PRICE
   // ON FILE — never zero (see config/pricing.js).
   priceTier = null, previousPrice = null, updatedPrice = null,
+  /*
+   * WHAT THE LINE LOOKED LIKE AT CONFIRMATION, alongside what it looks like
+   * now. See originalBookingSplit(): `confirmedQty` is a live column that an
+   * indent allocation raises months later, so the two must travel under
+   * different names or a reader will take one for the other — which is the
+   * mistake that made a December allocation read as a November deduction.
+   *
+   * This function is a WHITELIST: a key absent from the signature is silently
+   * dropped from the result, which is why these have to be declared here and
+   * not merely passed in.
+   */
+  originalConfirmedQty = null, originalIndentQty = null, allocatedLaterQty = null,
+  currentConfirmedQty = null, currentPendingQty = null, originSplitConfidence = null,
 } = {}) => ({
   customer, company, actorRole, placedBy,
   requestedQty, confirmedQty, pendingQty,
   bookingId, indentNumber, poNumber, reservationId,
   statusFrom, statusTo, sourceModule,
   priceTier, previousPrice, updatedPrice,
+  originalConfirmedQty, originalIndentQty, allocatedLaterQty,
+  currentConfirmedQty, currentPendingQty, originSplitConfidence,
 });
 
 /** Who a booking was FOR, and who actually keyed it in. */
@@ -581,13 +596,97 @@ const partiesOf = (line, userName) => ({
  * middle one, which is why a partially-filled booking was impossible to
  * explain from this screen.
  */
-export const describeBookingCreated = (line, extra = {}) => {
+/**
+ * WHAT THE LINE LOOKED LIKE AT CONFIRMATION, not what it looks like now.
+ *
+ * `confirmedQty` is a LIVE field. An indent allocation raises it months after
+ * the booking (modules/inventory/indentAvailability.service.js writes the
+ * allocation and adds its units to the same column), so reading it as
+ * evidence of what stock covered on the day is wrong whenever the line was
+ * ever topped up.
+ *
+ * It was wrong in production. BO-2026-000240 / 14300G-14 was booked on 27 Nov
+ * with stock covering NOTHING - it was a pure indent line, and it had no order
+ * row at all until 7 December, when an allocation created one. The row carries
+ * `orderTimestamp` 27 Nov (correctly: that is the booking it belongs to) and
+ * `confirmedQty` 10 (correctly: it holds ten units TODAY). Read together as
+ * "10 confirmed from stock on 27 November" they describe an event that never
+ * happened - and then `claimsStockMovement` went looking for the ledger
+ * movement that would have accompanied it, did not find one, and reported the
+ * ledger as defective. The ledger was right. The claim was invented.
+ *
+ * The arithmetic that undoes it is exact, because allocation is the only thing
+ * that moves units from the indent into `confirmedQty`:
+ *
+ *     confirmedQty = confirmedQty@confirmation + allocated
+ *     pendingQty   = pendingQty@confirmation   - allocated
+ *
+ * so subtracting the allocations recovers both original figures.
+ *
+ * A CANCELLED allocation is excluded: its units were handed back to the
+ * indent, so it never contributed to the current `confirmedQty` and
+ * subtracting it would under-report what stock actually covered.
+ *
+ * LIMIT OF THE METHOD, stated rather than hidden: a later Sales Desk quantity
+ * EDIT also moves `confirmedQty` without creating an allocation. On a line
+ * that was both amended and allocated the split above is no longer provable
+ * from the row alone, which is what `originSplitConfidence` below reports and
+ * what the Activity Log renders as "unverified" rather than as a figure.
+ */
+export const originalBookingSplit = (line) => {
   const requested = line.bookedQty ?? line.requestedQty ?? 0;
-  const confirmed = line.confirmedQty ?? 0;
-  const pending = line.pendingQty ?? 0;
+  const confirmedNow = line.confirmedQty ?? 0;
+  const pendingNow = line.pendingQty ?? 0;
+
+  const live = (line.allocations || []).filter((a) => a?.status !== 'Cancelled');
+  const allocated = live.reduce((n, a) => n + (a.quantity || 0), 0);
+  const cancelledAllocations = (line.allocations || []).length - live.length;
+
+  // Clamped at zero: a line amended downwards can leave `confirmedQty` below
+  // what was allocated, and a negative "originally confirmed" is not a fact
+  // about anything.
+  const originalConfirmed = Math.max(0, confirmedNow - allocated);
+  const originalIndent = Math.max(0, pendingNow + allocated);
+
+  /*
+   * Can the split be trusted? Only when the parts still add up to the ask.
+   * They do on every untouched line, and they stop doing so exactly when an
+   * edit has moved a quantity the allocations cannot account for - which is
+   * the one case this must not quietly paper over.
+   */
+  const reconciles = originalConfirmed + originalIndent === requested;
+
+  return {
+    requested,
+    originalConfirmed,
+    originalIndent,
+    allocatedLater: allocated,
+    cancelledAllocations,
+    confirmedNow,
+    pendingNow,
+    // 'exact'  - nothing has disturbed the arithmetic
+    // 'unverified' - an amendment moved a quantity the allocations cannot explain
+    confidence: reconciles ? 'exact' : 'unverified',
+  };
+};
+
+export const describeBookingCreated = (line, extra = {}) => {
+  const split = originalBookingSplit(line);
+  const requested = split.requested;
+  // THE FIGURES AS THEY WERE, which is what a row dated at the booking must
+  // describe. `confirmedQty` / `pendingQty` as they stand today are carried in
+  // `details` further down, under their own names, for anything that wants the
+  // current position.
+  const confirmed = split.originalConfirmed;
+  const pending = split.originalIndent;
   const parts = [`${units(requested)} requested`];
   if (confirmed) parts.push(`${units(confirmed)} confirmed from stock`);
   if (pending) parts.push(`${units(pending)} to indent`);
+  if (split.allocatedLater > 0) {
+    // Named as a LATER event, not folded into the figures above. The
+    // allocation has its own row, at its own timestamp, with its own movement.
+    parts.push(`${units(split.allocatedLater)} allocated from the indent later`);
+  }
 
   /**
    * WHY THE SPLIT FELL WHERE IT DID.
@@ -607,10 +706,10 @@ export const describeBookingCreated = (line, extra = {}) => {
    * Derived, never stored: no historical row has to be rewritten for this to
    * read correctly, and nothing here can disagree with the ledger.
    */
-  const allocated = (line.allocations || [])
-    .filter((a) => a.status !== 'Cancelled')
-    .reduce((n, a) => n + (a.quantity || 0), 0);
-  const availableThen = Math.max(0, confirmed - allocated);
+  // `confirmed` is ALREADY the at-confirmation figure (originalBookingSplit
+  // subtracted the allocations), so this no longer subtracts them a second
+  // time. Doing so used to drive this to zero on any topped-up line.
+  const availableThen = confirmed;
   if (pending > 0) {
     parts.push(availableThen > 0
       ? `${units(availableThen)} was all that was available to sell at the time`
@@ -651,7 +750,15 @@ export const describeBookingCreated = (line, extra = {}) => {
     // Read from the order line as it stands NOW. A later Sales Desk edit
     // changes these figures; the edit itself is recorded in the audit log and
     // appears as its own row. See auditEvents().
-    derivedFrom: 'current-document',
+    /*
+     * The quantities are AS AT CONFIRMATION (originalBookingSplit), not as the
+     * row stands today. The current position travels alongside them under
+     * `currentConfirmedQty` / `currentPendingQty` so nothing that wants the
+     * live figure has to re-derive it, and so the two can never be confused
+     * for one another by a reader of this object.
+     */
+    derivedFrom: split.allocatedLater > 0 ? 'reconstructed-at-confirmation' : 'current-document',
+    originSplitConfidence: split.confidence,
     details: detailsOf({
       ...partiesOf(line, extra.customerName),
       requestedQty: requested,
@@ -661,6 +768,15 @@ export const describeBookingCreated = (line, extra = {}) => {
       indentNumber: pending > 0 ? String(line.orderId).replace(/^[A-Z]+-/, 'PI-') : null,
       poNumber: isRealPo(line.poNumber) ? line.poNumber : null,
       sourceModule: line.createdByName ? 'Sales Desk (on behalf)' : 'Customer Portal',
+      // What stock actually covered on the day. Read by claimsStockMovement
+      // (utils/activityCorrelation.js): a line that confirmed nothing from
+      // stock made no claim the ledger can be missing an entry for.
+      originalConfirmedQty: split.originalConfirmed,
+      originalIndentQty: split.originalIndent,
+      allocatedLaterQty: split.allocatedLater,
+      currentConfirmedQty: split.confirmedNow,
+      currentPendingQty: split.pendingNow,
+      originSplitConfidence: split.confidence,
     }),
   };
 };
@@ -1341,6 +1457,59 @@ export const byNewestFirst = (a, b) => {
  * for genuinely unknown -- a row older than the trail could reach, or one whose
  * reconstructed position is provably corrupt.
  */
+/**
+ * HOW FAR A ROW'S STOCK FIGURES CAN BE TRUSTED, said in one word.
+ *
+ * Every availability figure on this screen is currently RECONSTRUCTED: the
+ * ledger stores on-hand and booked balances, never "available", so the three
+ * columns are recovered by walking utils/stockTrail.js backwards from the
+ * product document. That is exact where the ledger is complete and silently
+ * approximate where it is not, and until now the screen made no distinction -
+ * a figure replayed across a hole looked identical to one replayed across a
+ * complete history.
+ *
+ *   verified       the figures were captured WITH the mutation that made them
+ *                  true. Nothing produces these yet; the field exists so that
+ *                  when the outbox starts carrying availableBefore/After the
+ *                  screen can tell the two apart without another migration.
+ *   reconstructed  replayed from a history with no measured hole before it.
+ *   unverified     replayed across, or near, something the audit could not
+ *                  establish - a broken invariant, an ambiguous correlation.
+ *                  The figures are withheld rather than printed.
+ *   not_recorded   the transaction demonstrably moved stock and the ledger has
+ *                  no entry for it.
+ *   no_change      the transaction genuinely did not change availability.
+ *
+ * WHY A ZERO RESIDUAL IS NOT PROMOTED TO 'verified'. A SKU whose replay lands
+ * exactly on its product document may still be missing movements, because a
+ * missing deduction and a missing release of the same size cancel out. On this
+ * deployment that is not theoretical: 239 booking+SKU pairs carry RESERVE and
+ * RELEASE postings that do not net to zero, so offsetting gaps demonstrably
+ * exist. Reconciling proves the ENDS agree; it proves nothing about the middle.
+ */
+export const RELIABILITY = Object.freeze({
+  VERIFIED: 'verified',
+  RECONSTRUCTED: 'reconstructed',
+  UNVERIFIED: 'unverified',
+  NOT_RECORDED: 'not_recorded',
+  NO_CHANGE: 'no_change',
+});
+
+/**
+ * @param {object}  a            the availability object being classified
+ * @param {boolean} hasMovements whether the ledger backs this row
+ * @param {boolean} [ambiguous]  the correlation could not be established
+ */
+export const classifyReliability = (a, hasMovements, ambiguous = false) => {
+  if (a?.unrecorded) return RELIABILITY.NOT_RECORDED;
+  if (!a?.known) return RELIABILITY.UNVERIFIED;
+  if (ambiguous) return RELIABILITY.UNVERIFIED;
+  if (!hasMovements) return RELIABILITY.NO_CHANGE;
+  // `sourced: 'stored'` is set only when the figures came off the movement
+  // itself rather than off a replay. Nothing writes it yet - see the note above.
+  return a.sourced === 'stored' ? RELIABILITY.VERIFIED : RELIABILITY.RECONSTRUCTED;
+};
+
 const availabilityOf = (record, trail) => {
   const unknown = {
     previousAvailable: null, updatedAvailable: null, availableChange: null,
@@ -1351,6 +1520,7 @@ const availabilityOf = (record, trail) => {
     // Set by spanOf for a grouped parent; false on an individual record, which
     // cannot know whether its transaction as a whole was recorded.
     unrecorded: false,
+    reliability: RELIABILITY.UNVERIFIED,
     positionAt: null,
   };
   if (!trail || !record.at) return unknown;
@@ -1381,6 +1551,7 @@ const availabilityOf = (record, trail) => {
       previousIndent: pair.indentBefore ?? null,
       updatedIndent: pair.indentAfter ?? null,
       known: true,
+      reliability: RELIABILITY.RECONSTRUCTED,
     };
   }
 
@@ -1397,6 +1568,9 @@ const availabilityOf = (record, trail) => {
     previousIndent: state.pendingIndent ?? null,
     updatedIndent: state.pendingIndent ?? null,
     known: true,
+    // A business event read at a position, not a movement: nothing changed
+    // here, and the position itself is a replayed figure.
+    reliability: RELIABILITY.NO_CHANGE,
   };
 };
 
@@ -1466,7 +1640,15 @@ const spanOf = (members) => {
     const unrecorded = members.some(claimsStockMovement);
     const known = members.find((m) => m.availability?.known);
     if (!known) {
-      return { ...(members[0]?.availability ?? {}), unrecorded };
+      const base = members[0]?.availability ?? {};
+      return {
+        ...base,
+        unrecorded,
+        // Nothing in the group has a position at all: either the whole group
+        // sits before the point the replay stops being possible, or the
+        // transaction moved stock nobody recorded. Both are "we cannot say".
+        reliability: unrecorded ? RELIABILITY.NOT_RECORDED : RELIABILITY.UNVERIFIED,
+      };
     }
     const a = known.availability;
     return {
@@ -1490,6 +1672,13 @@ const spanOf = (members) => {
        * the figures", and the two deserve different sentences.
        */
       unrecorded,
+      /*
+       * Nothing in this group moved stock. Either that is the truth of it - a
+       * status change, a price edit - or a movement is missing. The two are
+       * already distinguished above; this names them in the one word the
+       * screen renders.
+       */
+      reliability: unrecorded ? RELIABILITY.NOT_RECORDED : RELIABILITY.NO_CHANGE,
       // The position as it stood when this happened, for context. Labelled as
       // the position AT the event rather than as a before/after pair.
       positionAt: unrecorded
@@ -1538,6 +1727,12 @@ const spanOf = (members) => {
     updatedIndent: newest.updatedIndent,
     known: true,
     unrecorded: false,
+    // The ledger backs every figure above, so this is as good as a replayed
+    // number gets. It becomes 'verified' once the movements carry their own
+    // available-before/after instead of having them recovered.
+    reliability: classifyReliability(
+      { known: true, unrecorded: false, sourced: newest.sourced }, true,
+    ),
     positionAt: null,
   };
 };

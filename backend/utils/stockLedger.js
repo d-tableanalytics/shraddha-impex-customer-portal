@@ -374,7 +374,9 @@ export const adjustConsumedQty = async (product, fromQty, toQty, session = null,
         quantity: -delta,
         beforeQuantity: updated.totalAvailableQuantity + delta,
         afterQuantity: updated.totalAvailableQuantity,
-        reasonCode: ctx?.reasonCode,
+        // The caller's code wins; absent one this is a commercial change to a
+        // committed booking, not a stock correction. See config/seedInventory.
+        reasonCode: ctx?.reasonCode || 'BOOKING_AMENDMENT',
       }],
     });
     return { ok: true, applied: delta };
@@ -428,7 +430,15 @@ export const adjustConsumedQty = async (product, fromQty, toQty, session = null,
       quantity: credit,
       beforeQuantity: updated.totalAvailableQuantity - credit,
       afterQuantity: updated.totalAvailableQuantity,
-      reasonCode: ctx?.reasonCode || 'DATA_ENTRY',
+      /*
+       * NOT 'DATA_ENTRY'. Nobody mistyped anything: a booking that had already
+       * taken its units out of inventory was reduced, and the difference comes
+       * back. Filed under DATA_ENTRY it was indistinguishable on the ledger
+       * from a stock keeper correcting a miscount - which is exactly the
+       * confusion BO-2026-000240 presented, where a routine 20->10 amendment
+       * appeared in the Activity Log as a warehouse data-entry correction.
+       */
+      reasonCode: ctx?.reasonCode || 'BOOKING_AMENDMENT',
     }],
   });
 
