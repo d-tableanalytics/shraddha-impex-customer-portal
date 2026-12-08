@@ -3,6 +3,7 @@ import { allowedBrands, canAccessBrand } from '../../utils/brandAccess.js';
 import { Product } from '../../models/Product.js';
 import StockBalance from '../../models/StockBalance.js';
 import { getActivity, getStockSummary, ACTIVITY_TYPES } from './activity.service.js';
+import { getSkuPosition } from '../../utils/stockTrail.js';
 import { hasPermission } from '../../middlewares/rbac.js';
 import { PERMISSIONS } from '../../config/permissions.js';
 
@@ -105,9 +106,30 @@ const parse = (req, { defaultLimit = RECENT_ACTIVITY_LIMIT } = {}) => {
   return {
     query: {
       activityType: activityType || null,
-      // Free-text-ish, but exact: a reference is an id a person copied from
-      // somewhere, so a partial match would be a different row, not a near one.
+      /**
+       * A booking id, PO number or indent number.
+       *
+       * Matched as a PREFIX/substring rather than exactly. It was exact on the
+       * reasoning that an id is copied whole, which is true of a paste and
+       * false of everything else a desk does -- typing "4821" to find
+       * PO-260713-4821 returned nothing at all, which reads as "that PO does
+       * not exist". The value is escaped before it reaches a RegExp
+       * (activity.service.js), so a metacharacter in a real id is matched as
+       * itself rather than compiled.
+       */
       reference: asString(req.query.reference) || null,
+      /** Free text over SKU code and product description. */
+      search: asString(req.query.search) || null,
+      /** Free text over customer name, company and email. */
+      customerName: asString(req.query.customer) || null,
+      /**
+       * One row per business transaction, with the rest nested inside it.
+       *
+       * Opt-in, so every existing caller -- the Stock Ledger, the export, any
+       * integration -- keeps the flat feed it was written against. Only the
+       * Activity Log screen asks for grouping.
+       */
+      group: asString(req.query.group) === 'transaction',
       customerId: mongoose.isValidObjectId(asString(req.query.customerId))
         ? asString(req.query.customerId) : null,
       userId: mongoose.isValidObjectId(asString(req.query.userId))
@@ -151,7 +173,12 @@ export const listActivity = async (req, res, next) => {
       data: result.records,
       pagination: {
         total: result.total, page: result.page, pages: result.pages, limit: result.limit,
+        // Present only in grouped mode. `total` stays the count of RECORDS, so
+        // nothing that already reads it changes meaning; `groups` is the count
+        // of business transactions, which is what a grouped page counts in.
+        ...(result.groups === undefined ? {} : { groups: result.groups, hasMore: result.hasMore }),
       },
+      trail: result.trail ?? null,
     });
   } catch (error) { next(error); }
 };
@@ -197,7 +224,16 @@ export const getSkuActivity = async (req, res, next) => {
         : { skuCode, productName: null, brand: null, uom: 'PCS' },
       pagination: {
         total: result.total, page: result.page, pages: result.pages, limit: result.limit,
+        ...(result.groups === undefined ? {} : { groups: result.groups, hasMore: result.hasMore }),
       },
+      /**
+       * How far the availability reconstruction got, and whether it adds up.
+       *
+       * Sent with every page rather than hidden in a log. An availability
+       * column with a hole in it is survivable; one with a hole in it that
+       * looks complete is how a Sales user quotes a figure that is not there.
+       */
+      trail: result.trail ?? null,
     });
   } catch (error) { next(error); }
 };
@@ -218,12 +254,56 @@ export const getSkuActivitySummary = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'SKU not found' });
     }
 
-    const summary = await getStockSummary(skuCode, brands, { from: query.from, to: query.to });
+    /**
+     * THE FOUR CARDS, AND WHY THEY ARE NOT READ FROM THE BALANCE PROJECTION.
+     *
+     * `getStockSummary` answers "what moved in this window" from the ledger,
+     * which is the right source for opening/in/out/closing. It is the WRONG
+     * source for "what can I sell right now": its reserved and available
+     * figures come from `stockbalances`, and that projection disagrees with
+     * the product document on 122 live SKUs (utils/stockAvailability.js records
+     * the count, the date and the decision). A Sales user quoting availability
+     * to a customer has to be quoting the number the booking engine will
+     * actually enforce, or the quote is refused at checkout.
+     *
+     * So the position comes from `getSkuPosition`, which reads the same
+     * function the Catalogue and the Inventory Master read. The two cannot
+     * drift, because there is no second number -- only one, shown in three
+     * places.
+     */
+    const [summary, position] = await Promise.all([
+      getStockSummary(skuCode, brands, { from: query.from, to: query.to }),
+      getSkuPosition(skuCode, brands),
+    ]);
+
     res.status(200).json({
       success: true,
-      data: summary || {
-        skuCode, openingStock: 0, stockIn: 0, stockOut: 0, closingStock: 0,
-        netChange: 0, movementCount: 0, reserved: 0, available: 0, derivedFromBalance: true,
+      data: {
+        ...(summary || {
+          skuCode, openingStock: 0, stockIn: 0, stockOut: 0, closingStock: 0,
+          netChange: 0, movementCount: 0, derivedFromBalance: true,
+        }),
+        /**
+         * The period figures keep their own names; the live position gets
+         * explicit ones. `reserved` and `available` are OVERWRITTEN here on
+         * purpose -- the summary's versions were the projection's, and two
+         * fields with the same name holding different numbers is precisely
+         * the confusion this work exists to end.
+         */
+        reserved: position.reserved,
+        available: position.available,
+        position: {
+          physical: position.physical,
+          reserved: position.reserved,
+          available: position.available,
+          pendingIndent: position.pendingIndent,
+          inTransit: position.inTransit,
+          // False where available + reserved !== physical on the stored
+          // document. Shown, never silently corrected: recomputing would make
+          // a third figure that disagrees with what a booking will grant.
+          consistent: position.consistent,
+          found: position.found,
+        },
       },
     });
   } catch (error) { next(error); }
@@ -322,16 +402,26 @@ export const exportSkuActivity = async (req, res, next) => {
     const skuCode = String(req.params.sku || "").trim();
     if (!skuCode) return res.status(400).json({ success: false, message: "A SKU is required." });
 
-    const { records } = await getActivity({
+    const { records: top } = await getActivity({
       ...parsed.query,
       skuCode,
       brands: allowedBrands(req.user),
       page: 1,
       limit: EXPORT_LIMIT,
+      // ALWAYS flat, whatever the screen is showing. An export is for totalling
+      // and filtering, and nesting a transaction's movements inside its parent
+      // would hide exactly the rows an auditor opened the file to add up. The
+      // grouping is still legible: every row carries its Transaction Group.
+      group: false,
       // Same gate as the screen. An export that carried rows the page refuses
       // to show would be the way around the permission.
       canSeePricing: mayReadPricing(req.user),
     });
+
+    // Correlation metadata on a flat feed: the same keys the screen groups by,
+    // attached without changing the shape of the list.
+    const { correlate } = await import("../../utils/activityCorrelation.js");
+    const records = correlate(top);
 
     const ExcelJS = (await import("exceljs")).default;
     const wb = new ExcelJS.Workbook();
@@ -350,6 +440,20 @@ export const exportSkuActivity = async (req, res, next) => {
       { header: "Product", key: "productName", width: 34 },
       { header: "Brand", key: "brand", width: 10 },
       { header: "Qty", key: "quantity", width: 9 },
+      // THE THREE COLUMNS THE BRIEF ASKS FOR, and the ones a Sales user reads.
+      // Placed before the ledger's own before/after pair, which counts a
+      // different thing on different rows and is detail rather than headline.
+      { header: "Prev Available", key: "previousAvailable", width: 14 },
+      { header: "Qty Change", key: "availableChange", width: 12 },
+      { header: "Remaining Available", key: "updatedAvailable", width: 19 },
+      { header: "Prev Physical", key: "previousPhysical", width: 13 },
+      { header: "Physical After", key: "updatedPhysical", width: 14 },
+      { header: "Prev Reserved", key: "previousReserved", width: 13 },
+      { header: "Reserved After", key: "updatedReserved", width: 14 },
+      { header: "Prev Indent", key: "previousIndent", width: 12 },
+      { header: "Indent After", key: "updatedIndent", width: 12 },
+      { header: "Transaction Group", key: "correlationKey", width: 30 },
+      { header: "Row", key: "role", width: 8 },
       { header: "Affects Stock", key: "affectsStock", width: 12 },
       { header: "Balance Of", key: "balanceKind", width: 11 },
       { header: "Before", key: "previousStock", width: 9 },
@@ -380,7 +484,24 @@ export const exportSkuActivity = async (req, res, next) => {
     const iso = (d) => (d ? new Date(d).toISOString().replace("T", " ").slice(0, 19) : "");
     for (const r of records) {
       const d = r.details || {};
+      const a = r.availability || {};
+      const c = r.correlation || {};
       sheet.addRow({
+        previousAvailable: a.previousAvailable ?? "",
+        availableChange: a.availableChange ?? "",
+        updatedAvailable: a.updatedAvailable ?? "",
+        previousPhysical: a.previousPhysical ?? "",
+        updatedPhysical: a.updatedPhysical ?? "",
+        previousReserved: a.previousReserved ?? "",
+        updatedReserved: a.updatedReserved ?? "",
+        previousIndent: a.previousIndent ?? "",
+        updatedIndent: a.updatedIndent ?? "",
+        // So a reader can see which rows belong to one transaction even in a
+        // flat sheet, and sort or pivot on it. The export stays FLAT on
+        // purpose: a spreadsheet with hidden child rows is a spreadsheet
+        // nobody can total.
+        correlationKey: c.key || "",
+        role: c.role || "",
         at: iso(r.at),
         postedAt: r.postedAt && r.at && new Date(r.postedAt).getTime() !== new Date(r.at).getTime()
           ? iso(r.postedAt) : "",

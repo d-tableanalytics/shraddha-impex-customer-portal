@@ -449,11 +449,13 @@ export const inventoryApi = {
   /** The cross-SKU feed: what happened across every SKU this user may see. */
   listActivity: async ({
     skuCode = "", brand = "", activityType = "", from = "", to = "",
-    reference = "", customerId = "", userId = "", page = 1, limit = 20,
+    reference = "", customerId = "", userId = "", search = "", customer = "",
+    group = "", page = 1, limit = 20,
   } = {}) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     for (const [key, value] of Object.entries({
       skuCode, brand, activityType, from, to, reference, customerId, userId,
+      search, customer, group,
     })) {
       if (value) params.set(key, value);
     }
@@ -462,6 +464,12 @@ export const inventoryApi = {
       records: r.data.data || [],
       total: r.data.pagination?.total ?? 0,
       pages: r.data.pagination?.pages ?? 1,
+      // Present only in grouped mode: how many business transactions were
+      // found, and whether anything older exists. `total` stays the record
+      // count, which is a different and still useful number.
+      groups: r.data.pagination?.groups ?? null,
+      hasMore: r.data.pagination?.hasMore ?? false,
+      trail: r.data.trail ?? null,
     };
   },
 
@@ -474,11 +482,11 @@ export const inventoryApi = {
    */
   getSkuActivity: async (skuCode, {
     activityType = "", from = "", to = "", reference = "", customerId = "", userId = "",
-    page = 1, limit = 40,
+    search = "", customer = "", group = "", page = 1, limit = 40,
   } = {}) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     for (const [key, value] of Object.entries({
-      activityType, from, to, reference, customerId, userId,
+      activityType, from, to, reference, customerId, userId, search, customer, group,
     })) {
       if (value) params.set(key, value);
     }
@@ -490,6 +498,15 @@ export const inventoryApi = {
       item: r.data.item || null,
       total: r.data.pagination?.total ?? 0,
       pages: r.data.pagination?.pages ?? 1,
+      groups: r.data.pagination?.groups ?? null,
+      hasMore: r.data.pagination?.hasMore ?? false,
+      /**
+       * How far back the availability reconstruction reached and whether it
+       * balances. Carried onto the screen rather than dropped here: a column
+       * with a hole in it that LOOKS complete is how a wrong figure gets
+       * quoted to a customer.
+       */
+      trail: r.data.trail ?? null,
     };
   },
 
@@ -518,9 +535,14 @@ export const inventoryApi = {
    * Downloaded through the same authenticated client as everything else,
    * so the export obeys the same permission as the page it came from.
    */
-  exportSkuActivity: async (skuCode, { activityType = "", from = "", to = "", reference = "", customerId = "", userId = "" } = {}) => {
+  exportSkuActivity: async (skuCode, {
+    activityType = "", from = "", to = "", reference = "", customerId = "", userId = "",
+    search = "", customer = "",
+  } = {}) => {
     const params = new URLSearchParams();
-    for (const [key, value] of Object.entries({ activityType, from, to, reference, customerId, userId })) {
+    for (const [key, value] of Object.entries({
+      activityType, from, to, reference, customerId, userId, search, customer,
+    })) {
       if (value) params.set(key, value);
     }
     const r = await api.get(

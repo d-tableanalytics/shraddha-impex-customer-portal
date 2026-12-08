@@ -145,7 +145,158 @@ export const fmtDateTime = (d) =>
     })
     : "—";
 
+
+/**
+ * ─────────────────────────────────────────────────────────────────────────
+ * AVAILABLE STOCK: THE COLUMN THE SCREEN IS ACTUALLY FOR
+ * ─────────────────────────────────────────────────────────────────────────
+ *
+ * Every other number on this page is bookkeeping. "How many can I still sell"
+ * is the question, and until now the screen could not answer it: the
+ * before/after pair counted on-hand on a receipt row and booked on a booking
+ * row, under one heading, so availability was not readable at all.
+ *
+ * The rule for colour is therefore keyed to AVAILABILITY, not to the sign of
+ * whatever quantity the row happens to carry:
+ *
+ *   change > 0   green   more is sellable than before
+ *   change < 0   red     less is sellable than before
+ *   change = 0   neutral nothing a customer can be quoted has changed
+ *
+ * The third case is the whole point. Raising a PO moves real stock — physical
+ * falls, reserved falls — and moves availability by nothing, because those
+ * units stopped being sellable when the booking was confirmed days earlier.
+ * Painted red for its physical deduction, it read as a second deduction, and
+ * that is the complaint this work exists to answer. Neutral is not a cop-out;
+ * it is the correct answer to the question the column asks.
+ */
+export const AVAILABILITY_TONES = {
+  up: {
+    text: "text-success-700",
+    chip: "bg-success-50 text-success-700 border-success-200",
+    bar: "bg-success-500",
+  },
+  down: {
+    text: "text-error-600",
+    chip: "bg-error-50 text-error-600 border-error-200",
+    bar: "bg-error-500",
+  },
+  flat: {
+    text: "text-slate-500",
+    chip: "bg-slate-100 text-slate-600 border-slate-200",
+    bar: "bg-slate-300",
+  },
+};
+
+/**
+ * A fourth tone, for a movement that happened and was never written down.
+ *
+ * Amber rather than grey, because this is not a quiet "nothing to see": the
+ * row's own words say units moved, and the figures cannot be shown. That is a
+ * gap in the record, and a reader is better served noticing it than scrolling
+ * past it.
+ */
+AVAILABILITY_TONES.unrecorded = {
+  text: "text-warning-700",
+  chip: "bg-warning-50 text-warning-700 border-warning-200",
+  bar: "bg-warning-500",
+};
+
+/** Which of the four a row is. Unknown reads as flat, never as a movement. */
+export const availabilityTone = (change, availability = null) => {
+  if (availability?.unrecorded) return AVAILABILITY_TONES.unrecorded;
+  if (change === null || change === undefined || Number.isNaN(Number(change))) {
+    return AVAILABILITY_TONES.flat;
+  }
+  const n = Number(change);
+  if (n > 0) return AVAILABILITY_TONES.up;
+  if (n < 0) return AVAILABILITY_TONES.down;
+  return AVAILABILITY_TONES.flat;
+};
+
+/**
+ * The quantity-change cell.
+ *
+ * A zero is printed as "No change" rather than "0". On a stock screen a bold
+ * 0 reads as a measurement that came out at none; "No change" says the thing
+ * a reader needs to know about a PO raise in two words. Unknown prints an em
+ * dash, which is the honest answer for a row older than the reconstruction
+ * could reach -- never a 0, which would be a claim.
+ */
+export const changeText = (change, availability = null) => {
+  /**
+   * "NOT RECORDED" IS THE FIX FOR THE DEFECT THE CLIENT REPORTED.
+   *
+   * BO-2026-000213 expired on 25 Nov and its row read "88 unit(s) returned to
+   * stock" beside a quantity column reading "No change". The units really did
+   * go back; the ledger movement that should have recorded it was dropped by
+   * the old dual-write breaker. "No change" is a claim that nothing moved, and
+   * it is false. This says what is actually true: it moved, and we cannot show
+   * you by how much from the ledger.
+   */
+  if (availability?.unrecorded) return "Not recorded";
+  if (change === null || change === undefined || Number.isNaN(Number(change))) return "—";
+  const n = Number(change);
+  if (n === 0) return "No change";
+  return `${n > 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-IN")}`;
+};
+
+/**
+ * Activity labels in the client's words, not the ledger's.
+ *
+ * The server already writes the sentences (activity.service.js) and this does
+ * not second-guess them. It only shortens the CHIP, where there is room for
+ * two or three words and a technical type name would otherwise leak through.
+ */
+export const ACTIVITY_LABEL = {
+  OPENING: "Opening Stock",
+  STOCK_IN: "Stock In",
+  STOCK_OUT: "Stock Out",
+  TRANSFER_IN: "Transfer In",
+  TRANSFER_OUT: "Transfer Out",
+  ADJUSTMENT: "Stock Adjustment",
+  STOCK_COUNT: "Stock Count",
+  REVERSAL: "Reversal",
+  BOOKING_CONFIRMED: "Booking",
+  BOOKING_RELEASED: "Stock Released",
+  BOOKING_CREATED: "Booking",
+  BOOKING_PENDING: "Booking Pending",
+  PO_RAISED: "PO Raised",
+  STATUS_CHANGED: "Status Change",
+  INDENT_RAISED: "Pending Indent",
+  SELECTION_CLOSED: "List Line Closed",
+  AUDIT_EVENT: "Recorded Action",
+  OVERSOLD_EXCEPTION: "Oversold",
+  PRICE_UPDATED: "Price Update",
+};
+
+/**
+ * The chip, in the client's words.
+ *
+ * AN AUDIT ROW IS NAMED BY WHAT IT RECORDS, not by the table it came from.
+ * Once transactions are grouped, an audit entry often SPEAKS for its
+ * transaction — "Booking cancelled by Priya. Reason: short shipment" is the
+ * business event, and the stock release beside it is the bookkeeping. Labelling
+ * that row "Recorded Action" takes the one row on the page that says plainly
+ * what happened and gives it the vaguest caption on the screen.
+ *
+ * `action` is already client language by the time it arrives
+ * (activity.service.js maps the stored action to a readable one), so it is
+ * used directly, trimmed to something that fits a chip.
+ */
+const CHIP_MAX = 22;
+
+export const activityLabel = (record) => {
+  if (record.activityType === "AUDIT_EVENT" && record.action) {
+    return record.action.length > CHIP_MAX
+      ? `${record.action.slice(0, CHIP_MAX - 1).trimEnd()}…`
+      : record.action;
+  }
+  return ACTIVITY_LABEL[record.activityType] || record.label || "Activity";
+};
+
 export default {
   directionStyle, balanceLabel, balanceNote, signedQty, quantityText, isSigned,
   fmtQty, fmtDate, fmtDateTime,
+  availabilityTone, changeText, activityLabel, AVAILABILITY_TONES, ACTIVITY_LABEL,
 };

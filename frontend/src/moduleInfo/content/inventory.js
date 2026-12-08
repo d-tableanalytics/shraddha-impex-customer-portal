@@ -635,16 +635,44 @@ export default [
         "detail": "Search a SKU code to open its own history; the screen opens on recent activity across every item you can see."
       },
       {
-        "title": "Latest 20, or everything",
-        "detail": "Each item shows its 40 most recent activities, with one button to page through the complete history."
+        "title": "One row per transaction",
+        "detail": "Each row is one thing that happened to the business - a booking, a PO raise, a stock adjustment - not one row per database record. Raising a PO writes several records across the ledger, the order and the audit log; they appear together under the PO row rather than beside it. Click a row to see every underlying record. Nothing is hidden or deleted; the export carries them all."
+      },
+      {
+        "title": "Latest 40, then load more",
+        "detail": "Each item shows its 40 most recent activities, with a button to load older ones. Use Export for the full history."
+      },
+      {
+        "title": "The four stock figures",
+        "detail": "Physical Stock is what is in the warehouse. Reserved Stock is held for confirmed bookings and is still on the shelf. Available Stock is what can be sold right now - the figure a booking is actually granted from, and the one to quote a customer. Pending Indent is backordered demand, which holds no stock and deducts nothing."
+      },
+      {
+        "title": "Available stock, before and after",
+        "detail": "Every row shows the available stock before it, what it changed by, and what was left. The column reads straight down, so the bottom figure is the current availability. A PO raise shows 'No change': those units stopped being available when the booking was confirmed, and raising the PO ships them rather than deducting them a second time. Open the row to see the physical, reserved and indent figures behind it."
       },
       {
         "title": "Stock summary",
-        "detail": "Opening stock, stock in, stock out and closing stock for the chosen dates, with the arithmetic shown."
+        "detail": "Opening stock, stock in, stock out and closing stock for the chosen dates, with the arithmetic shown. Bookings are deliberately absent - they move availability, not physical stock, so counting them would stop the four numbers adding up."
       },
       {
-        "title": "Filter",
-        "detail": "Narrow by activity type and date range."
+        "title": "Filter and search",
+        "detail": "Narrow by SKU, product name, customer name or company, booking number, PO number, indent number, activity type and date range. The reference box matches part of a number, so typing the last four digits of a PO finds it."
+      },
+      {
+        "title": "Export",
+        "detail": "Download the item's activity as a spreadsheet with the filters on screen applied. The export is flat - every underlying record on its own row, each tagged with the transaction it belongs to - so it can be totalled and pivoted."
+      },
+      {
+        "title": "Booking expiry on this screen",
+        "detail": "When a booking passes its 7-day PO deadline the system cancels it and returns its reserved units. That shows here as one transaction: the previous available stock, the released quantity as a green increase, and the remaining available stock. Open the row for the physical and reserved figures either side, the booking reference, and the reason."
+      },
+      {
+        "title": "'Not recorded' in the Quantity Change column",
+        "detail": "This means the transaction DID move stock and no entry for it reached the stock ledger — a known gap on some bookings settled before December 2026. The current stock figures are correct and need no action; it is the history that is incomplete, so the before and after figures cannot be shown for that row. It is deliberately not shown as 'No change', which would say the stock never moved. Do not release those units again."
+      },
+      {
+        "title": "When the history is incomplete",
+        "detail": "The before and after figures are reconstructed by replaying the item's recorded stock movements back from today. Where movements are missing, the screen says so and names how many units are unaccounted for, rather than printing a figure it cannot stand behind. The current figures and the most recent rows are always correct."
       },
       {
         "title": "Price history",

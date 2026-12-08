@@ -526,8 +526,39 @@ export const canAmendBookingItems = (user, booking) => {
  */
 export const canEditBookingQuantity = (user, booking) => canAmendBookingItems(user, booking);
 
-export const canRaisePo = (user, booking) =>
-  Boolean(booking) && !booking.locked && hasPermission(user, PERMISSIONS.RAISE_PO);
+/**
+ * May a PO be raised against this booking?
+ *
+ * THREE CONDITIONS, and the third is new: the seven-day deadline. A booking
+ * past it cannot take a PO whatever the permission says, because its reserved
+ * units are forfeit — released already if the settlement job has run, and due
+ * to be released if it has not. The server refuses either way
+ * (sales.controller.js raisePo), so this does not enforce the rule; it stops
+ * the desk being offered a button that can only fail.
+ *
+ * `booking.canRaisePo` is the server's own answer (booking.shape.js) and wins
+ * where it is present. The `expiry` fallback beneath it covers a payload
+ * cached from before this shipped, so an old response cannot re-enable the
+ * button.
+ */
+export const canRaisePo = (user, booking) => {
+  if (!booking || booking.locked) return false;
+  if (!hasPermission(user, PERMISSIONS.RAISE_PO)) return false;
+  if (booking.canRaisePo === false) return false;
+  if (booking.expiry?.expired) return false;
+  return true;
+};
+
+/** Why the Raise PO action is absent, for the sentence shown in its place. */
+export const poBlockedReason = (booking) => {
+  if (!booking) return null;
+  if (booking.locked) return null;
+  if (booking.expiry?.expired) {
+    return 'This booking has expired. The reserved stock has been released. '
+      + 'Please create a new booking.';
+  }
+  return null;
+};
 
 /**
  * Who may cancel a booking or an open indent.

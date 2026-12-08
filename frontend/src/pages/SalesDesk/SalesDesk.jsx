@@ -27,6 +27,10 @@ const SCOPES = [
   { key: "all", label: "All Bookings", countKey: "total" },
   { key: "pending", label: "Pending PO", countKey: "pendingPo" },
   { key: "generated", label: "PO Generated", countKey: "generated" },
+  // Bookings nobody raised a PO for inside seven days. Their stock has gone
+  // back to the pool, so they are not work the desk can action - which is why
+  // they have left Pending PO rather than sitting in it unactionable.
+  { key: "expired", label: "Expired Bookings", countKey: "expired" },
 ];
 
 /**
@@ -406,6 +410,31 @@ export const SalesDesk = () => {
                   </td>
                   <td className="px-5 py-4">
                     <PoStatusBadge locked={b.locked} poNumber={b.poNumber} />
+                    {/*
+                      EXPIRED IS NOT THE SAME AS CANCELLED, and the desk has to
+                      be able to tell them apart at a glance. A cancellation is
+                      a decision somebody made; an expiry is a booking nobody
+                      acted on, whose stock has gone back to the pool. They
+                      share a stored status ('Cancelled' — the key a dozen
+                      readers match on), so the distinction is a LABEL derived
+                      from the settlement job's own stamp.
+                    */}
+                    {b.expiry?.autoCancelled && (
+                      <span
+                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-slate-100 text-slate-600 border-slate-200 whitespace-nowrap"
+                        title="No PO was raised within 7 days. The reserved stock has been released."
+                      >
+                        Expired — stock released
+                      </span>
+                    )}
+                    {b.expiry?.overdue && (
+                      <span
+                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-error-50 text-error-600 border-error-200 whitespace-nowrap"
+                        title="Past the 7-day PO deadline. A PO can no longer be raised; the stock is released at the next settlement run."
+                      >
+                        PO deadline passed
+                      </span>
+                    )}
                     {/*
                       STANDALONE INDENT — nothing on this booking was covered by
                       stock, so it has no order rows at all and exists only as an

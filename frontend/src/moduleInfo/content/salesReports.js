@@ -223,7 +223,7 @@ export default [
       },
       {
         "title": "Raising the PO",
-        "detail": "Needs 'Raise PO'. Held by Sales. A typed PO number must be unique across bookings. A cancelled booking cannot get a PO. The delivery date cannot be in the past.",
+        "detail": "Needs 'Raise PO'. Held by Sales. A typed PO number must be unique across bookings. A cancelled booking cannot get a PO, and neither can one past its 7-day deadline — the Raise PO button disappears and the booking has to be placed again against today's stock. The delivery date cannot be in the past.",
         "kind": "validation",
         "verified": true
       },
@@ -241,7 +241,19 @@ export default [
       },
       {
         "title": "7-day PO deadline",
-        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically. The job checks every hour.",
+        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically and its reserved stock goes back into available inventory. The job checks every hour. Its open Pending Indent is closed at the same time — an indent holds no stock, so closing it adds nothing to physical inventory.",
+        "kind": "expiry",
+        "verified": true
+      },
+      {
+        "title": "No PO once the deadline has passed",
+        "detail": "The deadline is checked against the clock, not against the job. A booking 7 days and 1 hour old cannot take a PO even though the hourly run has not reached it yet and its stock still shows as reserved. Those units are forfeit, and on a busy SKU they are often somebody else's within the hour — a PO raised over the top would commit stock that has been promised twice. Nobody can override this: the way forward is a new booking priced against stock as it stands today.",
+        "kind": "expiry",
+        "verified": true
+      },
+      {
+        "title": "Expired Bookings tab",
+        "detail": "Bookings nobody raised a PO for in 7 days have their own tab and have left 'Pending PO', which is for work the desk can still action. They stay in 'All Bookings' and keep their full history — nothing is deleted — and each row is badged 'Expired, stock released' so it is never mistaken for a cancellation somebody decided on.",
         "kind": "expiry",
         "verified": true
       },

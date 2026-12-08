@@ -269,6 +269,31 @@ export const shapeStandaloneBookings = async (byBooking, { includePricing = fals
        * different facts that read the same in a zero.
        */
       standaloneIndent: true,
+      /**
+       * THE SEVEN-DAY PO DEADLINE DOES NOT APPLY TO THESE.
+       *
+       * `shapeBooking` computes an expiry state from the rows it is given, and
+       * the synthetic rows here carry a booking date like any other — so a
+       * standalone indent older than a week would come back flagged expired.
+       * It is not, and cannot be: the settlement job reads `orders`, and a
+       * standalone booking has no order rows at all, so the job has never seen
+       * one and never will.
+       *
+       * There is also nothing to forfeit. The deadline exists to stop reserved
+       * stock being held indefinitely; a standalone booking reserved none —
+       * that is exactly what makes it standalone. Marking it expired would move
+       * a live customer request off the desk's Pending queue on the strength of
+       * a rule that was never applied to it.
+       *
+       * `canRaisePo` is false for the separate reason that a booking with no
+       * booked items has nothing to raise a PO against — `raisePo` refuses it
+       * by name (denyIfStandalone), and the desk hides the action already.
+       */
+      expiry: {
+        expired: false, overdue: false, autoCancelled: false,
+        overdueDays: 0, dueAt: null, reason: null,
+      },
+      canRaisePo: false,
       // `lockState` reports 'PO Pending' for an unlocked booking; the desk's
       // Status column wants the business status, which for these is the indent.
       status: STANDALONE_STATUS,

@@ -194,12 +194,20 @@ describe('raising a PO with a delivery schedule date', () => {
      * out quoting no date at all; for one day (2026-11-23) they quoted the PO
      * day + 3 instead, so that an old booking's PO could not promise a date
      * that had already passed. The client asked for one rule - booking + 3 -
-     * and this booking is deliberately a FORTNIGHT OLD so that the two bases
-     * give different answers and the test can tell them apart.
+     * and this booking is deliberately AGED so that the two bases give
+     * different answers and the test can tell them apart.
+     *
+     * FIVE DAYS, not the fortnight this used to use. A booking may no longer
+     * be given a PO once it is past the 7-day deadline (utils/bookingLock.js,
+     * added 2026-12-08), so a fortnight-old booking awaiting its PO is a state
+     * that can no longer exist - the settlement job would have cancelled it
+     * long before. Five days is still comfortably inside the window and still
+     * separates the two bases: booking + 3 fell two days ago, PO + 3 is three
+     * days away. What this test proves is unchanged.
      */
     const customer = await makeCustomer();
     ADMIN._id = customer._id;
-    const confirmedAt = new Date(Date.now() - 14 * 86_400_000);
+    const confirmedAt = new Date(Date.now() - 5 * 86_400_000);
     await makeLine(customer._id, { lineSeq: 0, orderTimestamp: confirmedAt });
 
     await run(raisePo, {

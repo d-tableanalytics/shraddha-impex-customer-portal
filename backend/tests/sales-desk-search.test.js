@@ -113,9 +113,13 @@ describe('by customer name', () => {
     const { ids, meta } = await search('Zebra Crossing Co');
     assert.deepEqual(ids, []);
     // `standaloneIndents` joined the meta when the desk started listing
-    // bookings with no order rows (modules/sales/standaloneBookings.js); an
-    // unmatched search has none of those either.
-    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, standaloneIndents: 0 });
+    // bookings with no order rows (modules/sales/standaloneBookings.js), and
+    // `expired` when expired bookings got their own tab (2026-12-08). An
+    // unmatched search has none of either. Pinned EXACTLY rather than with a
+    // subset match: the point of this test is that a search matching nothing
+    // reports nothing on every tab, so a new counter appearing here unnoticed
+    // and non-zero is precisely what it exists to catch.
+    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, standaloneIndents: 0 });
   });
 
   test('regex characters are matched literally', async () => {

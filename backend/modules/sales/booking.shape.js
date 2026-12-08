@@ -1,5 +1,7 @@
 import { Product } from '../../models/Product.js';
-import { lockState, poDueAt, PO_DEADLINE_DAYS } from '../../utils/bookingLock.js';
+import {
+  lockState, poDueAt, PO_DEADLINE_DAYS, expiryState,
+} from '../../utils/bookingLock.js';
 import { lineAmount, labelForPriceType, normalisePriceType, asPrice } from '../../config/pricing.js';
 import { bifurcateRows } from '../../utils/bookingBifurcation.js';
 
@@ -205,6 +207,16 @@ export const shapeBooking = (
   const first = rows[0];
   const bookingDate = first.date || first.orderTimestamp || first.createdAt;
   const lock = lockState(rows);
+  /**
+   * Where this booking stands against the seven-day PO deadline.
+   *
+   * Sent with every booking so the desk can HIDE the Raise PO action rather
+   * than offer it and refuse it. The server refuses it either way
+   * (sales.controller.js raisePo), and that is what actually enforces the
+   * rule — this is so a person is not invited to do something that cannot
+   * work, which is the difference between a rule and a trap.
+   */
+  const expiry = expiryState(rows);
   return {
     orderId: first.orderId,
     customer: first.company || null,
@@ -229,6 +241,34 @@ export const shapeBooking = (
     // the booking is no longer at risk of auto-cancellation.
     poDueAt: lock.locked ? null : poDueAt(bookingDate),
     poDeadlineDays: PO_DEADLINE_DAYS,
+    /**
+     * `expired` answers "may a PO still be raised"; the two flags under it say
+     * why, because they need different words on screen. `autoCancelled` means
+     * the job has released the stock already; `overdue` means the deadline has
+     * passed but the job has not run yet, so the units are still held and
+     * still forfeit.
+     */
+    expiry: {
+      expired: expiry.expired,
+      overdue: expiry.overdue,
+      autoCancelled: expiry.autoCancelled,
+      overdueDays: expiry.overdueDays,
+      dueAt: expiry.dueAt,
+      reason: expiry.reason,
+    },
+    /** Shorthand for the one question every screen asks. */
+    canRaisePo: !lock.locked && !expiry.expired,
+    /**
+     * The booking's status AS A PERSON WOULD SAY IT.
+     *
+     * The stored status stays 'Cancelled' — it is the key a dozen readers
+     * match on and the mail templates are written against, and changing a key
+     * is a data migration (see utils/bookingLifecycle.js for the same
+     * reasoning about 'PO Received'). "Expired" is a LABEL over it, derived
+     * from the job's own `autoCancelledAt` stamp, so the desk can tell a
+     * booking nobody acted on from one somebody called off.
+     */
+    statusLabel: expiry.autoCancelled ? 'Expired' : first.status,
     status: first.status,
     remarks: first.remarks || null,
     emailId: first.emailId || null,

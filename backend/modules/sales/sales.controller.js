@@ -520,10 +520,26 @@ export const getBookings = async (req, res, next) => {
     // Counts come from the UNFILTERED set (search still applies) so the tabs
     // keep showing the same totals whichever one is selected — otherwise
     // "PO Generated" would read 0 while the Pending tab was open.
+    /**
+     * AN EXPIRED BOOKING IS NOT A PENDING ONE.
+     *
+     * "Pending PO" used to mean `!locked`, which swept in every booking whose
+     * deadline had already passed — work the desk cannot action, sitting in
+     * the queue of work it must. On a desk that triages by that tab, an
+     * expired booking is noise at best and a wasted phone call at worst,
+     * because the stock behind it has gone back to the pool.
+     *
+     * So expiry gets its own tab and leaves Pending PO. Nothing is hidden:
+     * All Bookings still holds every one of them, and the row carries its own
+     * "Expired — stock released" badge wherever it appears.
+     */
+    const isExpired = (b) => Boolean(b.expiry?.expired);
+
     const meta = {
       total: everything.length,
-      pendingPo: everything.filter((b) => !b.locked).length,
+      pendingPo: everything.filter((b) => !b.locked && !isExpired(b)).length,
       generated: everything.filter((b) => b.locked).length,
+      expired: everything.filter(isExpired).length,
       // How many of the above have nothing booked at all. Its own figure
       // because "requests we cannot fulfil yet" is a thing the desk works
       // through, and it is invisible in the other two.
@@ -531,8 +547,9 @@ export const getBookings = async (req, res, next) => {
     };
 
     let bookings = everything;
-    if (scope === 'pending') bookings = everything.filter((b) => !b.locked);
+    if (scope === 'pending') bookings = everything.filter((b) => !b.locked && !isExpired(b));
     else if (scope === 'generated') bookings = everything.filter((b) => b.locked);
+    else if (scope === 'expired') bookings = everything.filter(isExpired);
 
     // Newest first; grouping above loses the sort order of the flat rows.
     bookings.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -732,6 +749,23 @@ const runUpdateItems = async (req, session) => {
    * against units nobody is going to pick.
    */
   assertBookingEditable(existing, req.user, { itemsOnly: true, checkStatus: true });
+  /**
+   * AN EXPIRED BOOKING CANNOT BE EDITED BACK TO LIFE.
+   *
+   * The `checkStatus` flag above already stops a CANCELLED booking, which covers one
+   * the settlement job has been through. It does not cover a booking that is
+   * past its deadline but still waiting for that run: those rows are still
+   * 'PO Received' and were fully editable, so a desk refused a PO could change
+   * the quantities and try again. That is the deadline being worked around
+   * rather than enforced.
+   *
+   * Same rule as raisePo, same sentence: the booking is over, and what the
+   * customer wants now has to be priced against stock as it stands today.
+   */
+  const deadlineState = expiryState(existing);
+  if (deadlineState.expired) {
+    throw Object.assign(new Error(EXPIRED_BOOKING_MESSAGE), { status: 409 });
+  }
 
   /**
    * A cancelled line is settled, not editable.

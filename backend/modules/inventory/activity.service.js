@@ -4,6 +4,8 @@ import Reservation from '../../models/Reservation.js';
 import { Product } from '../../models/Product.js';
 import User from '../../models/User.js';
 import { getSkuBalance } from './balance.service.js';
+import { buildStockTrail, getSkuPosition, EMPTY_TRAIL } from '../../utils/stockTrail.js';
+import { correlate, claimsStockMovement } from '../../utils/activityCorrelation.js';
 
 const loadBookingModels = async () => ({
   Order: (await import('../../models/Order.js')).default,
@@ -198,6 +200,19 @@ const REFERENCE_LABEL = {
   transfer: 'Transfer', import: 'Import', migration: 'Migration', system: 'System',
 };
 
+/**
+ * How many matches a free-text filter may resolve to.
+ *
+ * A one-letter search would otherwise turn into an `$in` holding the entire
+ * catalogue, which is a slow query pretending to be a filter. Capped, and the
+ * screen tells the reader to narrow the term rather than silently showing a
+ * slice of the matches as though it were all of them.
+ */
+const SEARCH_FANOUT = 500;
+
+/** A user-typed string, made safe to put inside a RegExp. */
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const units = (n) => `${Math.abs(n).toLocaleString('en-IN')} Unit${Math.abs(n) === 1 ? '' : 's'}`;
 
 /**
@@ -234,6 +249,68 @@ export const triggerOf = (workflowType, actorType) => {
  * @param {object} m        a lean StockMovement
  * @param {object} [extra]  { workflowType, productName }
  */
+/**
+ * THE SENTENCE THAT CAUSED THE "DOUBLE DEDUCTION" COMPLAINT.
+ *
+ * Raising a PO against a reserved booking calls consumeStock(), which posts two
+ * movements in one batch (utils/stockLedger.js):
+ *
+ *     RELEASE  -5   the booking stops holding its units
+ *     ISSUE    -5   the units leave the building
+ *
+ * Both are true and both must stay. But the RELEASE was described with ONE
+ * fixed sentence -- "5 Units released back to available stock" -- whatever had
+ * caused it. On a PO raise that sentence is simply false: the units were not
+ * released back to anything, they were shipped. Printed directly above "5 Units
+ * Issued", it read as five units returning and five more leaving, against a
+ * booking that had already taken its five out days earlier. Three rows, one
+ * real movement of availability, and a client reasonably concluded the system
+ * was deducting stock twice.
+ *
+ * The movement type alone cannot say which happened -- a cancellation and a PO
+ * raise post the SAME type. The WORKFLOW can, and it has been on the batch all
+ * along (utils/dualWrite.js records it). So the sentence is chosen from the
+ * pair, not from the type.
+ *
+ * Nothing stored changes. This is the ledger being read aloud correctly.
+ */
+const PO_WORKFLOWS = new Set(['po-raise', 'po-settlement-consume', 'consume']);
+const INDENT_WORKFLOWS = new Set([
+  'indent-allocation', 'indent-allocation-rollback', 'indent-allocation-cancel',
+  'indent-reassign-release', 'indent-auto-book', 'indent-auto-book-rollback',
+  'auto-booking-to-allocation',
+]);
+
+const reserveSentence = (qty, workflowType) => {
+  if (INDENT_WORKFLOWS.has(workflowType)) return `${units(qty)} allocated to a Pending Indent`;
+  if (workflowType === 'sales-desk-edit') return `${units(qty)} set aside — booking quantity increased`;
+  return `${units(qty)} set aside for a booking`;
+};
+
+const releaseSentence = (qty, workflowType) => {
+  // The PO case. "Not returned to available stock" is stated rather than
+  // implied, because the previous wording had taught people to read it the
+  // other way and a silent correction would leave the old reading in place.
+  if (PO_WORKFLOWS.has(workflowType)) {
+    return `${units(qty)} released from the booking and issued against the PO — not returned to available stock`;
+  }
+  if (workflowType === 'po-settlement-release' || workflowType === 'po-expiry') {
+    return `${units(qty)} released back to available stock — no PO within 7 days`;
+  }
+  if (workflowType === 'booking-cancel') return `${units(qty)} released back to available stock — booking cancelled`;
+  if (workflowType === 'sales-desk-edit') return `${units(qty)} released back to available stock — booking quantity reduced`;
+  if (INDENT_WORKFLOWS.has(workflowType)) return `${units(qty)} released from a Pending Indent allocation`;
+  return `${units(qty)} released back to available stock`;
+};
+
+/** A verb-driven sentence, with the PO case named where the verb is too bare. */
+const movementSentence = (m, qty, verb, workflowType) => {
+  if (m.movementType === 'ISSUE' && PO_WORKFLOWS.has(workflowType)) {
+    return `${units(qty)} issued from the warehouse against the PO`;
+  }
+  return `${units(qty)} ${verb}`;
+};
+
 export const describeMovement = (m, extra = {}) => {
   const spec = FROM_MOVEMENT[m.movementType] || {
     activityType: m.movementType, label: 'ADJUSTMENT', direction: null, verb: null,
@@ -251,15 +328,23 @@ export const describeMovement = (m, extra = {}) => {
 
   let description;
   if (spec.verb === 'OPENING') description = `${units(qty)} recorded as opening stock`;
-  else if (spec.verb) description = `${units(qty)} ${spec.verb}`;
-  else if (m.movementType === 'RESERVE') description = `${units(qty)} set aside for a booking`;
-  else if (m.movementType === 'RELEASE') description = `${units(qty)} released back to available stock`;
+  else if (spec.verb) description = movementSentence(m, qty, spec.verb, extra.workflowType);
+  else if (m.movementType === 'RESERVE') description = reserveSentence(qty, extra.workflowType);
+  else if (m.movementType === 'RELEASE') description = releaseSentence(qty, extra.workflowType);
   else if (m.movementType === 'COUNT') {
     description = qty > 0
       ? `Stock count found ${units(qty)} more than recorded`
       : `Stock count found ${units(qty)} fewer than recorded`;
   } else if (m.movementType === 'REVERSAL') {
     description = qty > 0 ? `${units(qty)} added back by a reversal` : `${units(qty)} removed by a reversal`;
+  } else if (m.movementType === 'ADJUSTMENT' && extra.workflowType === 'adjust-consumed') {
+    // NOT "added by adjustment". These units come back because a booking whose
+    // PO had already taken them out was reduced or cancelled — nobody counted a
+    // shelf. Calling it an adjustment sent people looking for a stock-take that
+    // never happened.
+    description = qty > 0
+      ? `${units(qty)} returned to stock — booking reduced after its PO`
+      : `${units(qty)} taken from stock — booking increased after its PO`;
   } else {
     description = qty > 0 ? `${units(qty)} added by adjustment` : `${units(qty)} removed by adjustment`;
   }
@@ -732,7 +817,7 @@ const batchWorkflows = async (batchIds) => {
  * be the same unit counted twice on one screen.
  */
 const bookingEvents = async ({
-  skuCode, brands, from, to, take, activityType, reference, customerId, userId,
+  skuCode, skuCodes = null, brands, from, to, take, activityType, reference, customerIds, userId,
 }) => {
   const wanted = activityType ? [activityType] : BOOKING_EVENT_TYPES;
   if (!wanted.some((t) => BOOKING_EVENT_TYPES.includes(t))) return { records: [], total: 0 };
@@ -740,8 +825,12 @@ const bookingEvents = async ({
   const { Order, BookingStatusEvent } = await loadBookingModels();
   const lineFilter = { brand: { $in: brands } };
   if (skuCode) lineFilter.skuCode = skuCode;
-  if (customerId) lineFilter.user = customerId;
-  if (reference) lineFilter.$or = [{ orderId: reference }, { poNumber: reference }];
+  else if (skuCodes) lineFilter.skuCode = { $in: skuCodes };
+  if (customerIds) lineFilter.user = { $in: customerIds };
+  if (reference) {
+    const rx = new RegExp(escapeRegex(reference), 'i');
+    lineFilter.$or = [{ orderId: rx }, { poNumber: rx }];
+  }
 
   // Bounded the same way the other sources are: the nth row overall cannot
   // come from deeper than position n in any one source.
@@ -751,10 +840,12 @@ const bookingEvents = async ({
     .lean();
   if (lines.length === 0) return { records: [], total: 0 };
 
-  const customerIds = lines.map((l) => l.user).filter(Boolean);
+  // The customers ON THESE LINES, which is a different thing from the
+  // `customerIds` filter above — these are looked up to put a name on each row.
+  const lineCustomers = lines.map((l) => l.user).filter(Boolean);
   const [names, customers] = await Promise.all([
     productNames([...new Set(lines.map((l) => l.skuCode))]),
-    userNames(customerIds),
+    userNames(lineCustomers),
   ]);
   const extraFor = (line) => ({
     productName: names.get(line.skuCode)?.name || null,
@@ -860,9 +951,24 @@ const AUDIT_ACTIONS = Object.freeze({
   'Inventory Import Confirmed': { label: 'Inventory import confirmed', module: 'Import' },
 });
 
-/** A SKU, matched as a whole token rather than as a substring. */
+/**
+ * A SKU, matched as a whole token rather than as a substring.
+ *
+ * THE ESCAPE IS LOAD-BEARING, AND IT WAS BROKEN. The replacement argument had
+ * been corrupted into a fragment of a section heading, so every SKU containing
+ * a regex metacharacter -- which on this catalogue means every SKU containing a
+ * dot, i.e. nearly all of them (`115.100-10`) -- compiled to a pattern that
+ * could match NOTHING. Audit entries that name their SKU only in their prose,
+ * which is every entry written before `meta.skuCode` existed, were therefore
+ * invisible on the Activity Log. It failed in silence because an unmatchable
+ * pattern and a SKU with no audit history look identical from outside.
+ *
+ * `$&` is the whole match, so each metacharacter becomes a backslash followed
+ * by itself. The delimiters either side stop `115.100-10` matching inside
+ * `115.100-100`, which is why this is a pattern and not an equality test.
+ */
 const skuPattern = (skuCode) => new RegExp(
-  `(^|[^A-Za-z0-9._-])${skuCode.replace(/[.*+?^${}()|[\]\\]/g, '\\// ─── The merged feed ──')}([^A-Za-z0-9._-]|$)`,
+  `(^|[^A-Za-z0-9._-])${skuCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9._-]|$)`,
 );
 
 const auditEvents = async ({ skuCode, from, to, take, activityType }) => {
@@ -907,6 +1013,18 @@ const auditEvents = async ({ skuCode, from, to, take, activityType }) => {
         direction: DIRECTIONS.NONE,
         description: a.remarks || spec.label,
         action: spec.label,
+        /**
+         * The RAW action, beside the label a person reads.
+         *
+         * Correlation keys audit rows on the action to work out which stage of
+         * a booking's life they belong to (utils/activityCorrelation.js), and
+         * `action` has already been rewritten into display prose by then --
+         * "PO raised" rather than "PO Generated". Without the original, every
+         * audit entry fell through to the catch-all stage and formed a group
+         * of its own, so a PO raise still showed a stray "Recorded Action" row
+         * beside it. This is the key the mapping is actually written against.
+         */
+        auditAction: a.action,
         skuCode,
         productName: null,
         brand: null,
@@ -1039,7 +1157,7 @@ const oversoldEvents = async ({ skuCode, from, to, take, activityType }) => {
  * directly instead of being attributed from prose.
  */
 const pricingEvents = async ({
-  skuCode, brands, from, to, take, activityType, canSeePricing,
+  skuCode, skuCodes = null, brands, from, to, take, activityType, canSeePricing,
 }) => {
   if (!canSeePricing) return { records: [], total: 0 };
   if (activityType && activityType !== 'PRICE_UPDATED') return { records: [], total: 0 };
@@ -1051,6 +1169,7 @@ const pricingEvents = async ({
 
   const filter = {};
   if (skuCode) filter.skuCode = skuCode;
+  else if (skuCodes) filter.skuCode = { $in: skuCodes };
   // The brand fence is the same one every other source gets. A row names its
   // own brand, so there is no product lookup to do.
   if (Array.isArray(brands) && brands.length) filter.brand = { $in: brands };
@@ -1153,8 +1272,17 @@ const pricingEvents = async ({
  *      effective date; the one entered later belongs above.
  *   2. `id` — the transaction id, reservation id or synthetic event key. Unique
  *      and immutable on every record from every source, so the order it imposes
- *      is the same on every request. Ascending: the direction is arbitrary (a
- *      tie has no chronology to respect), being FIXED is the whole point.
+ *      is the same on every request.
+ *
+ * DESCENDING, and that is no longer arbitrary. Transaction ids are allocated
+ * in sequence as a batch is posted, so within one batch a higher id is the
+ * LATER movement — consumeStock posts its RELEASE and then its ISSUE on a
+ * single effectiveDate, and the two are distinguishable only by id. Sorted
+ * ascending, a "newest first" feed put the release above the issue that
+ * followed it, and the availability trail (utils/stockTrail.js, which walks
+ * `transactionId: -1`) disagreed with the screen about which row came last.
+ * That mismatch is what made a PO raise's parent row report +5 instead of the
+ * nothing that actually happened to availability. One direction, both places.
  */
 export const byNewestFirst = (a, b) => {
   const at = new Date(b.at).getTime() - new Date(a.at).getTime();
@@ -1162,7 +1290,7 @@ export const byNewestFirst = (a, b) => {
   const posted = (b.postedAt ? new Date(b.postedAt).getTime() : 0)
     - (a.postedAt ? new Date(a.postedAt).getTime() : 0);
   if (posted) return posted;
-  return String(a.id ?? '').localeCompare(String(b.id ?? ''));
+  return String(b.id ?? '').localeCompare(String(a.id ?? ''));
 };
 
 // ─── The merged feed ─────────────────────────────────────────────────────────
@@ -1192,6 +1320,228 @@ export const byNewestFirst = (a, b) => {
  * the count of what survived in one window rather than the count of what
  * matches, and the last page would come back empty.
  */
+/**
+ * AVAILABLE STOCK, before and after, on every row.
+ *
+ * This is the column the brief asked for and the one the log never had. A
+ * PHYSICAL movement carries on-hand before/after and an ALLOCATION movement
+ * carries booked before/after (models/StockMovement.js), so the old
+ * "Before -> After" column meant a different thing on consecutive rows and a
+ * Sales user could not read availability off the screen at all.
+ *
+ * The figures come from utils/stockTrail.js, which reconstructs the position
+ * at each point by walking the ledger back from the product document. That
+ * anchoring is what makes the newest row agree, to the unit, with the
+ * Catalogue and with what a booking will actually be granted.
+ *
+ * WHAT A ROW THAT MOVED NO STOCK GETS. The same pair, both sides equal, and a
+ * change of zero. Not null, and not blank: "available stock was 59 and is
+ * still 59" is the answer a person needs on a PO Raise row, and it is the
+ * sentence that ends the double-deduction reading for good. Null is reserved
+ * for genuinely unknown -- a row older than the trail could reach, or one whose
+ * reconstructed position is provably corrupt.
+ */
+const availabilityOf = (record, trail) => {
+  const unknown = {
+    previousAvailable: null, updatedAvailable: null, availableChange: null,
+    previousPhysical: null, updatedPhysical: null,
+    previousReserved: null, updatedReserved: null,
+    previousIndent: null, updatedIndent: null,
+    known: false,
+    // Set by spanOf for a grouped parent; false on an individual record, which
+    // cannot know whether its transaction as a whole was recorded.
+    unrecorded: false,
+    positionAt: null,
+  };
+  if (!trail || !record.at) return unknown;
+
+  // Older than the point at which the reconstructed history stops being
+  // possible (a negative on-hand partway back means the ledger has a hole).
+  // Reported as unknown rather than printed, because a confident wrong number
+  // is worse on this screen than an honest dash.
+  // AT the breaking point as well as before it. `unreliableBefore` is stamped
+  // with the instant of the movement whose own "before" figure came out
+  // impossible, so that movement is the first row that cannot be trusted --
+  // not the last one that can. A strict `<` printed it anyway, which is the
+  // single row a reader would most likely act on.
+  const broke = trail.reconciliation?.unreliableBefore;
+  if (broke && new Date(record.at).getTime() <= broke) return unknown;
+
+  if (record.source === 'ledger') {
+    const pair = trail.forTransaction(record.id);
+    if (!pair) return unknown;
+    return {
+      previousAvailable: pair.before.available,
+      updatedAvailable: pair.after.available,
+      availableChange: pair.after.available - pair.before.available,
+      previousPhysical: pair.before.onHand,
+      updatedPhysical: pair.after.onHand,
+      previousReserved: pair.before.reserved,
+      updatedReserved: pair.after.reserved,
+      previousIndent: pair.indentBefore ?? null,
+      updatedIndent: pair.indentAfter ?? null,
+      known: true,
+    };
+  }
+
+  const state = trail.at(record.at);
+  if (!state) return unknown;
+  return {
+    previousAvailable: state.available,
+    updatedAvailable: state.available,
+    availableChange: 0,
+    previousPhysical: state.onHand,
+    updatedPhysical: state.onHand,
+    previousReserved: state.reserved,
+    updatedReserved: state.reserved,
+    previousIndent: state.pendingIndent ?? null,
+    updatedIndent: state.pendingIndent ?? null,
+    known: true,
+  };
+};
+
+/**
+ * The availability span of a whole business transaction.
+ *
+ * A PO raise is three rows whose individual availability changes are +5, -5 and
+ * 0; the TRANSACTION changed availability by nothing at all. The parent row has
+ * to say the second thing, because the first is what made the screen look like
+ * it was deducting stock twice.
+ *
+ * Read off the ends: the oldest member's "before" and the newest member's
+ * "after". Summing the members' changes would give the same answer on a healthy
+ * group and a wrong one on a group with an unknown member, so the ends it is.
+ */
+const spanOf = (members) => {
+  /**
+   * THE SPAN IS READ OFF THE GROUP'S OWN STOCK MOVEMENTS, AND NOTHING ELSE.
+   *
+   * A transaction's members do not all sit together in time. A booking's
+   * INDENT_RAISED row is dated by the reservation's last write, which moves
+   * forward every time the indent is touched — so a booking confirmed on
+   * Monday can own a row dated Friday, with two unrelated stock arrivals in
+   * between. Taking the span from the group's outermost members then reports
+   * the booking as "20 -> 15" because that is where availability happened to
+   * be on Friday, when what the booking actually did was take availability
+   * from 5 to 0 on Monday.
+   *
+   * Ledger movements cannot scatter like that: they are posted together, in
+   * one batch, at one instant, and they are the only members that changed
+   * anything. So they define both ends. Business events, audit entries and
+   * indent rows contribute commentary and a change of zero.
+   *
+   * A group with NO movements — a status change, a bare audit entry — is
+   * reported at the position that was current when it happened, with a change
+   * of zero. That is the honest answer and it is also the useful one: it is
+   * what makes a dispatch row say "available stock: 59, unchanged" rather
+   * than leaving a person to wonder whether it took something.
+   */
+  const moved = members.filter((m) => m.source === 'ledger' && m.availability?.known);
+
+  if (moved.length === 0) {
+    /**
+     * NOTHING HAPPENED, OR NOTHING WAS RECORDED? The two look identical here
+     * and must not read identically on screen.
+     *
+     * A status change moved no stock, and "No change" is the truth. A booking
+     * cancellation with no RELEASE movement behind it DID move stock — the
+     * units went back, the product document says so, and the row's own words
+     * say so — and the ledger simply has no entry for it. On this deployment
+     * that is not hypothetical: 14 lines across 8 expired bookings released
+     * 471 units with no movement recorded, because the old dual-write breaker
+     * dropped the postings (see utils/dualWrite.js, and
+     * scripts/audit-expired-bookings.js which measures it).
+     *
+     * So a stock-bearing stage with no movement is reported as UNRECORDED.
+     * The screen prints "Not recorded" rather than "No change", and the detail
+     * panel explains that inventory is correct and the history is not. Nothing
+     * is invented: no quantity is attributed and no before/after is guessed.
+     */
+    // Only a transaction that SAYS stock moved can be contradicted by the
+    // ledger having no record of it. An indent, a dispatch or a booking that
+    // confirmed nothing from stock makes no such claim, so its empty group is
+    // simply a transaction that moved nothing — "No change" is the truth for
+    // those, and flagging them would invent a problem on every partially
+    // filled booking in the system.
+    const unrecorded = members.some(claimsStockMovement);
+    const known = members.find((m) => m.availability?.known);
+    if (!known) {
+      return { ...(members[0]?.availability ?? {}), unrecorded };
+    }
+    const a = known.availability;
+    return {
+      // On an unrecorded movement these are the position AROUND the gap, not
+      // either side of a change — so they are withheld rather than printed as
+      // a before/after pair that would read as "nothing moved".
+      previousAvailable: unrecorded ? null : a.previousAvailable,
+      updatedAvailable: unrecorded ? null : a.previousAvailable,
+      availableChange: unrecorded ? null : 0,
+      previousPhysical: unrecorded ? null : a.previousPhysical,
+      updatedPhysical: unrecorded ? null : a.previousPhysical,
+      previousReserved: unrecorded ? null : a.previousReserved,
+      updatedReserved: unrecorded ? null : a.previousReserved,
+      previousIndent: unrecorded ? null : a.previousIndent,
+      updatedIndent: unrecorded ? null : a.updatedIndent,
+      known: !unrecorded,
+      /**
+       * True when this transaction moved stock and the ledger has no record of
+       * it. Distinct from `known: false`, which means "too far back to
+       * reconstruct": this one means "it definitely happened, we cannot show
+       * the figures", and the two deserve different sentences.
+       */
+      unrecorded,
+      // The position as it stood when this happened, for context. Labelled as
+      // the position AT the event rather than as a before/after pair.
+      positionAt: unrecorded
+        ? {
+          available: a.previousAvailable,
+          physical: a.previousPhysical,
+          reserved: a.previousReserved,
+        }
+        : null,
+    };
+  }
+
+  /**
+   * The net change is SUMMED, not taken from the ends.
+   *
+   * Ends alone would be right only if the movements were listed in exact
+   * chain order. They are listed in FEED order, which agrees — both sort by
+   * effectiveDate then transaction id, descending (byNewestFirst and
+   * utils/stockTrail.js) — but summing does not DEPEND on that agreement
+   * holding, and the one property a reader checks with their eyes is
+   * 'previous + change === updated'. Summing guarantees it.
+   *
+   * 'moved' is newest-first, so [0] is the end of the chain.
+   */
+  const delta = (field) => moved.reduce(
+    (n, m) => n + ((m.availability['updated' + field] ?? 0) - (m.availability['previous' + field] ?? 0)), 0,
+  );
+  const changeAvailable = moved.reduce((n, m) => n + (m.availability.availableChange ?? 0), 0);
+  const changePhysical = delta('Physical');
+  const changeReserved = delta('Reserved');
+
+  const newest = moved[0].availability;
+  const oldest = moved[moved.length - 1].availability;
+
+  return {
+    previousAvailable: newest.updatedAvailable - changeAvailable,
+    updatedAvailable: newest.updatedAvailable,
+    availableChange: changeAvailable,
+    previousPhysical: newest.updatedPhysical - changePhysical,
+    updatedPhysical: newest.updatedPhysical,
+    previousReserved: newest.updatedReserved - changeReserved,
+    updatedReserved: newest.updatedReserved,
+    // An indent quantity is not a running delta the ledger carries, so this
+    // pair spans the group's ends rather than being summed.
+    previousIndent: oldest.previousIndent,
+    updatedIndent: newest.updatedIndent,
+    known: true,
+    unrecorded: false,
+    positionAt: null,
+  };
+};
+
 export const getActivity = async ({
   skuCode = null, brands, activityType = null, from = null, to = null,
   reference = null, customerId = null, userId = null,
@@ -1205,13 +1555,36 @@ export const getActivity = async ({
    * this screen being open to the warehouse.
    */
   canSeePricing = false,
+  /**
+   * Return one row per BUSINESS TRANSACTION, with the rest nested inside it.
+   *
+   * Off by default, so the Stock Ledger, the export and every existing caller
+   * get byte-for-byte what they got before. The Activity Log turns it on.
+   */
+  group = false,
+  /** Free text over SKU code and product name. Resolved to a SKU list. */
+  search = null,
+  /** Free text over customer name and company. Resolved to customer ids. */
+  customerName = null,
 } = {}) => {
   if (!Array.isArray(brands) || brands.length === 0) {
-    return { records: [], total: 0, page: 1, pages: 1, limit };
+    return { records: [], total: 0, page: 1, pages: 1, limit, groups: 0, hasMore: false, trail: null };
   }
 
   const skip = (page - 1) * limit;
-  const take = skip + limit;
+  /**
+   * How deep each source is read.
+   *
+   * Flat mode needs exactly `skip + limit`: the nth row overall cannot come
+   * from deeper than position n in any one source. Grouped mode counts
+   * PARENTS, and a parent can have several members, so it has to read far
+   * enough that the page's groups are whole. Six is comfortably above the
+   * largest real transaction -- a partial booking produces at most a booking
+   * event, a reserve movement, an indent row, an audit entry and a status
+   * event -- and the cap in the controller still bounds the whole thing.
+   */
+  const GROUP_OVERFETCH = 6;
+  const take = group ? (skip + limit) * GROUP_OVERFETCH : skip + limit;
 
   // Which sources can contribute at all, given the type filter.
   const wantsIndent = !activityType || INDENT_TYPES.includes(activityType);
@@ -1223,11 +1596,82 @@ export const getActivity = async ({
    * movement belongs to. So "show me this customer" becomes "show me these
    * booking and reservation ids", resolved once and pushed into each source.
    */
+  /**
+   * FREE TEXT, RESOLVED TO IDS BEFORE ANY SOURCE IS QUERIED.
+   *
+   * Six collections contribute to this feed and only two of them carry a
+   * product name or a customer name at all. Matching the text in each source
+   * separately would mean a SKU found by name in the ledger and missed in the
+   * audit log -- a filter that returns a different subset of the truth
+   * depending on which collection a row happens to live in. Resolving once,
+   * here, into a set of SKU codes and a set of customer ids, gives every
+   * source the same fence.
+   */
+  let searchSkus = null;
+  if (search) {
+    const rx = new RegExp(escapeRegex(search), 'i');
+    const hits = await Product.find(
+      { brand: { $in: brands }, $or: [{ skuCode: rx }, { description: rx }] },
+      'skuCode',
+    ).limit(SEARCH_FANOUT).lean();
+    searchSkus = hits.map((h) => h.skuCode);
+    // A search that matched nothing must return nothing, not everything.
+    if (searchSkus.length === 0) {
+      return { records: [], total: 0, page, pages: 1, limit, groups: 0, hasMore: false, trail: null };
+    }
+  }
+
+  let customerIds = customerId ? [customerId] : null;
+  if (customerName) {
+    const rx = new RegExp(escapeRegex(customerName), 'i');
+    const hits = await User.find(
+      { $or: [{ user: rx }, { company: rx }, { email: rx }] },
+      '_id',
+    ).limit(SEARCH_FANOUT).lean();
+    const found = hits.map((h) => String(h._id));
+    customerIds = customerIds ? customerIds.filter((id) => found.includes(String(id))) : found;
+    if (customerIds.length === 0) {
+      return { records: [], total: 0, page, pages: 1, limit, groups: 0, hasMore: false, trail: null };
+    }
+  }
+
+  /**
+   * A PO NUMBER IS NOT WRITTEN ON A STOCK MOVEMENT.
+   *
+   * A movement's `referenceId` is the booking id; the PO number lives on the
+   * order line. So filtering the feed by a PO used to return the booking events
+   * and silently omit every movement the PO actually caused -- the one search a
+   * desk runs most often, answered with half the rows. The reference is
+   * resolved to the set of booking ids it names BEFORE any source is queried,
+   * exactly as the customer filter is, and the whole feed is then fenced on
+   * that set.
+   */
+  let referenceIds = null;
+  if (reference) {
+    const rx = new RegExp(escapeRegex(reference), 'i');
+    const { default: OrderModel } = await import('../../models/Order.js');
+    const [byOrder, byIndent] = await Promise.all([
+      OrderModel.distinct('orderId', { $or: [{ orderId: rx }, { poNumber: rx }] }),
+      Reservation.distinct('indentNumber', { $or: [{ indentNumber: rx }, { poNumber: rx }] }),
+    ]);
+    // An indent number shares its booking's sequence (PI-x <-> BO-x), so a
+    // person who pasted an indent number gets the booking's movements too.
+    const fromIndents = byIndent.filter(Boolean).map((i) => String(i).replace(/^PI-/, 'BO-'));
+    /**
+     * Capped for the same reason the text filters are: a one-character
+     * reference matches every booking ever raised, and an `$in` holding the
+     * whole collection is a slow query wearing a filter's clothes. The cap is
+     * generous enough that no real reference — even a partial PO number — comes
+     * close to it.
+     */
+    referenceIds = [...new Set([reference, ...byOrder, ...fromIndents])].slice(0, SEARCH_FANOUT);
+  }
+
   let customerRefs = null;
-  if (customerId) {
+  if (customerIds) {
     const [orderIds, reservationIds] = await Promise.all([
-      (await import('../../models/Order.js')).default.distinct('orderId', { user: customerId }),
-      Reservation.distinct('reservationId', { customerId }),
+      (await import('../../models/Order.js')).default.distinct('orderId', { user: { $in: customerIds } }),
+      Reservation.distinct('reservationId', { customerId: { $in: customerIds } }),
     ]);
     customerRefs = { orderIds, reservationIds };
   }
@@ -1240,9 +1684,18 @@ export const getActivity = async ({
   // ── Ledger side ──
   const movementFilter = { brand: { $in: brands } };
   if (skuCode) movementFilter.skuCode = skuCode;
-  if (reference) movementFilter.referenceId = reference;
+  else if (searchSkus) movementFilter.skuCode = { $in: searchSkus };
+  if (referenceIds) movementFilter.referenceId = { $in: referenceIds };
   if (userId) movementFilter.user = userId;
-  if (customerRefs) movementFilter.referenceId = { $in: customerRefs.orderIds };
+  // BOTH fences, not the later one overwriting the earlier: a reference filter
+  // and a customer filter together used to drop the reference silently and
+  // return the customer's whole history, which is a filter lying about what it
+  // did. Intersected, so each narrows the other.
+  if (customerRefs) {
+    movementFilter.referenceId = referenceIds
+      ? { $in: referenceIds.filter((id) => customerRefs.orderIds.includes(id)) }
+      : { $in: customerRefs.orderIds };
+  }
   if (hasRange) movementFilter.effectiveDate = dateRange;
   if (activityType && MOVEMENTS_FOR_TYPE[activityType]) {
     movementFilter.movementType = { $in: MOVEMENTS_FOR_TYPE[activityType] };
@@ -1279,17 +1732,22 @@ export const getActivity = async ({
       };
 
     if (skuCode) reservationFilter.skuCode = skuCode;
+    else if (searchSkus) reservationFilter.skuCode = { $in: searchSkus };
     if (reference) {
+      const rx = new RegExp(escapeRegex(reference), 'i');
       reservationFilter.$and = [
         ...(reservationFilter.$and || []),
-        { $or: [{ indentNumber: reference }, { reservationId: reference }, { poNumber: reference }] },
+        { $or: [{ indentNumber: rx }, { reservationId: rx }, { poNumber: rx }] },
       ];
     }
     if (userId) reservationFilter.reservedBy = userId;
-    if (customerId) reservationFilter.customerId = customerId;
+    if (customerIds) reservationFilter.customerId = { $in: customerIds };
 
     let fenced = true;
-    if (!skuCode) {
+    // The brand fence is only needed when no SKU set has already been named --
+    // `searchSkus` came out of a brand-scoped product query, so it is already
+    // one.
+    if (!skuCode && !searchSkus) {
       // A user with every brand needs no fence, which is the common case; one
       // with a subset pays a single projection query over the product master.
       const visible = await Product.find({ brand: { $in: brands } }, 'skuCode').lean();
@@ -1329,12 +1787,18 @@ export const getActivity = async ({
   const [audit, oversold, pricing] = await Promise.all([
     auditEvents({ skuCode, from, to, take, activityType }),
     oversoldEvents({ skuCode, from, to, take, activityType }),
-    pricingEvents({ skuCode, brands, from, to, take, activityType, canSeePricing }),
+    pricingEvents({
+      skuCode: skuCode || null, skuCodes: searchSkus,
+      brands, from, to, take, activityType, canSeePricing,
+    }),
   ]);
 
   // ── Booking side ──
   const booking = wantsBooking
-    ? await bookingEvents({ skuCode, brands, from, to, take, activityType, reference, customerId, userId })
+    ? await bookingEvents({
+      skuCode, skuCodes: searchSkus, brands, from, to, take,
+      activityType, reference, customerIds, userId,
+    })
     : { records: [], total: 0 };
 
   // ── Shape every side ──
@@ -1373,15 +1837,167 @@ export const getActivity = async ({
   // and date-filtered on the date each row shows. Anything re-checked here
   // would be a row the count had already included.
 
-  const merged = [...ledgerRecords, ...indentRecords, ...booking.records,
+  const all = [...ledgerRecords, ...indentRecords, ...booking.records,
     ...audit.records, ...oversold.records, ...pricing.records]
-    .sort(byNewestFirst)
-    .slice(skip, skip + limit);
+    .sort(byNewestFirst);
 
   const total = movementTotal + reservationTotal + booking.total
     + audit.total + oversold.total + pricing.total;
-  return { records: merged, total, page, pages: Math.ceil(total / limit) || 1, limit };
+
+  /**
+   * THE AVAILABILITY TRAIL, built once per request and only for one SKU.
+   *
+   * The cross-SKU feed deliberately gets none: a mixed page would need one
+   * ledger walk per SKU on it, which is a dozen scans for a screen whose rows
+   * are about different items anyway. Those rows come back with null
+   * availability and the screen prints a dash -- the honest answer -- and
+   * choosing a SKU gives the real figures.
+   */
+  const trail = skuCode ? await buildStockTrail(skuCode, brands) : EMPTY_TRAIL;
+
+  const withAvailability = (rows) => rows.map((r) => ({ ...r, availability: availabilityOf(r, trail) }));
+
+  // ── Flat mode: the contract every existing caller already reads ──────────
+  if (!group) {
+    return {
+      records: withAvailability(all.slice(skip, skip + limit)),
+      total,
+      page,
+      pages: Math.ceil(total / limit) || 1,
+      limit,
+      trail: trailReport(trail),
+    };
+  }
+
+  /**
+   * ── Grouped mode: one row per business transaction ──────────────────────
+   *
+   * NOTHING IS DROPPED. Every record still travels in the response; the
+   * children simply ride inside their parent's `related` array instead of
+   * beside it. That is the difference between correlating a history and
+   * censoring one, and the brief is explicit about which of the two is wanted.
+   *
+   * `limit` counts PARENTS here, not records, because that is what a person
+   * means by "show me the last 40 activities" -- forty things that happened,
+   * not forty rows of bookkeeping about eight of them.
+   */
+  const correlated = correlate(withAvailability(all), workflows);
+
+  const members = new Map();
+  for (const r of correlated) {
+    const key = r.correlation.key;
+    if (!members.has(key)) members.set(key, []);
+    members.get(key).push(r);
+  }
+
+  /**
+   * A TRANSACTION TAKES ITS PLACE IN THE TIMELINE FROM WHERE IT MOVED STOCK.
+   *
+   * A business event and the movement it caused do not always share an instant.
+   * An order line carries the moment the customer placed it; the movement
+   * carries the moment the stock actually shifted, and the two can be days
+   * apart — a booking whose ledger posting was delayed by the outbox, a
+   * backdated receipt, a movement written by a backfill long after the fact.
+   *
+   * Ordered on the PARENT's own timestamp, such a group lands somewhere the
+   * availability column cannot explain: the row says 30 -> 18 while the rows
+   * printed above and below it are still at 30, because the units did not
+   * actually move until later. The column stops reading down, which is the one
+   * thing it exists to do.
+   *
+   * So a group is POSITIONED by its newest member and LABELLED with its own
+   * date. The reader sees "booked on 29 Nov" in the right place in the stock
+   * story, and the detail panel carries both instants where they differ.
+   */
+  const groupAt = (members$) => {
+    // The movements, for the same reason spanOf uses them: they are the only
+    // members whose instant is pinned to when the stock actually shifted. A
+    // group with none is placed by its own newest member, which is the moment
+    // the thing it describes happened.
+    const pool = members$.filter((m) => m.source === 'ledger');
+    const from = pool.length ? pool : members$;
+    return from.reduce((newest, m) => (byNewestFirst(m, newest) < 0 ? m : newest), from[0]);
+  };
+
+  const parents = correlated
+    .filter((r) => r.correlation.role === 'parent')
+    .map((parent) => ({ parent, lead: groupAt(members.get(parent.correlation.key) || [parent]) }))
+    .sort((a, b) => byNewestFirst(a.lead, b.lead))
+    .map((x) => x.parent);
+
+  const pageParents = parents.slice(skip, skip + limit);
+
+  const records = pageParents.map((parent) => {
+    const group$ = members.get(parent.correlation.key) || [parent];
+    const related = group$.filter((r) => r !== parent);
+    const lead = groupAt(group$);
+    return {
+      ...parent,
+      // The transaction's net effect on availability, which is the figure the
+      // parent row prints. On a PO raise this is zero even though its two
+      // child movements are +5 and -5, and saying so is the whole point.
+      availability: spanOf(group$),
+      // When the transaction landed in the stock story, where that differs
+      // from when the business event itself happened. Null when they agree,
+      // so a screen can show the second date only when there is one to show.
+      effectAt: lead.at && parent.at && new Date(lead.at).getTime() !== new Date(parent.at).getTime()
+        ? lead.at
+        : null,
+      related,
+      relatedCount: related.length,
+    };
+  });
+
+  /**
+   * Whether anything older exists, answered exactly rather than estimated.
+   *
+   * Grouping makes an exact count of TRANSACTIONS impossible without reading
+   * the whole history, so the screen offers "load more" instead of a page
+   * count -- which the brief allows, and which cannot drift. This flag is what
+   * drives it, and it is never a guess: either more parents were found than
+   * the page took, or a source filled its window and may hold more.
+   */
+  const windowFull = movements.length >= take || reservations.length >= take
+    || booking.records.length >= take || audit.records.length >= take
+    || oversold.records.length >= take || pricing.records.length >= take;
+
+  return {
+    records,
+    total,
+    groups: parents.length,
+    hasMore: parents.length > skip + limit || windowFull,
+    page,
+    pages: Math.ceil(parents.length / limit) || 1,
+    limit,
+    trail: trailReport(trail),
+  };
 };
+
+/**
+ * What the screen is allowed to say about how trustworthy its figures are.
+ *
+ * Carried on every response rather than logged, because the one thing worse
+ * than an availability column with a hole in it is an availability column with
+ * a hole in it that looks fine.
+ */
+const trailReport = (trail) => (trail && trail.anchor
+  ? {
+    available: trail.anchor.available,
+    physical: trail.anchor.physical,
+    reserved: trail.anchor.reserved,
+    pendingIndent: trail.anchor.pendingIndent,
+    depth: trail.depth,
+    truncated: trail.truncated,
+    // Movements made but not yet written to the ledger. A booking taken a
+    // moment ago can sit here; the cards already include it, the rows do not
+    // yet, and saying so is better than leaving a person to wonder.
+    pending: trail.pending ?? 0,
+    reconciles: trail.reconciliation.reconciles,
+    residual: trail.reconciliation.residual,
+    unreliableBefore: trail.reconciliation.unreliableBefore,
+    invariantHolds: trail.reconciliation.invariantHolds,
+  }
+  : null);
 
 // ─── Period summary ──────────────────────────────────────────────────────────
 /**

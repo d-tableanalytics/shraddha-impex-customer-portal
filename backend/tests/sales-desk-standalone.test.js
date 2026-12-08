@@ -87,7 +87,21 @@ let seq = 0;
 const nextSeq = () => String(1000 + (seq += 1)).padStart(6, '0');
 
 /** A booking line that stock DID cover: an Order row. */
-const orderLine = async (orderId, skuCode, { confirmedQty, pendingQty = 0, who = customer }) =>
+/**
+ * WHEN THESE FIXTURE BOOKINGS WERE PLACED.
+ *
+ * Relative to now, not a fixed calendar date. These rows stand for bookings
+ * the desk is still working — awaiting a PO, listed under Pending PO — and a
+ * hard-coded date stops meaning that the moment it is more than a week old.
+ * Since the seven-day deadline became enforceable (utils/bookingLock.js,
+ * 2026-12-08) the old fixed date of 20 Nov read as EXPIRED, so the fixtures
+ * drifted into describing the opposite of what every test here asserts about
+ * them. Two days ago is unambiguously inside the window and stays that way.
+ */
+const BOOKED_AT = () => new Date(Date.now() - 2 * 86_400_000);
+const EXPIRES_AT = () => new Date(Date.now() + 28 * 86_400_000);
+
+const orderLine = async (orderId, skuCode, { confirmedQty, pendingQty = 0, who = customer, date = BOOKED_AT() }) =>
   Order.create({
     lineSeq: 0,
     orderId,
@@ -95,7 +109,7 @@ const orderLine = async (orderId, skuCode, { confirmedQty, pendingQty = 0, who =
     user: who._id,
     status: 'PO Received',
     company: who.company,
-    date: new Date('2026-11-20T10:00:00Z'),
+    date,
     skuCode,
     requestedQty: confirmedQty,
     bookedQty: confirmedQty + pendingQty,
@@ -118,9 +132,9 @@ const indentLine = async (orderId, skuCode, quantity, { who = customer, status =
     quantity,
     status,
     reservedBy: who._id,
-    reservationDate: new Date('2026-11-20T10:00:00Z'),
-    confirmedAt: new Date('2026-11-20T10:00:00Z'),
-    expiryDate: new Date('2026-12-20T10:00:00Z'),
+    reservationDate: BOOKED_AT(),
+    confirmedAt: BOOKED_AT(),
+    expiryDate: EXPIRES_AT(),
     indentNumber: orderId.replace(/^BO-/, 'PI-'),
     poNumber: '-',
   });
@@ -418,7 +432,12 @@ describe('the writes refuse a standalone booking, and say why', () => {
 
   test('a booking that DOES have rows is unaffected by the new guard', async () => {
     const id = `BO-2026-${nextSeq()}`;
-    await orderLine(id, 'SKU-REAL', { confirmedQty: 3 });
+    // DATED TODAY, not by the fixture's fixed 20 Nov. A booking may no longer
+    // be given a PO once it is past the 7-day deadline (utils/bookingLock.js,
+    // added 2026-12-08), and a hard-coded date gets older every day this suite
+    // runs — so it would start refusing the PO for a reason that has nothing to
+    // do with the standalone-booking guard under test here.
+    await orderLine(id, 'SKU-REAL', { confirmedQty: 3, date: new Date() });
     const { statusCode } = await call(raisePo, { params: { orderId: id }, body: { poNumber: 'PO-OK' } });
     assert.notEqual(statusCode, 409, 'the ordinary path still runs');
   });

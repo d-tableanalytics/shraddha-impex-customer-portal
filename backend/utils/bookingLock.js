@@ -151,6 +151,129 @@ export const assertBookingEditable = (orders, user, { itemsOnly = false, checkSt
   }
 };
 
+
+/**
+ * ── THE SEVEN-DAY DEADLINE, AS ONE RULE ─────────────────────────────────────
+ *
+ * The deadline was enforced in exactly one place: the nightly settlement job
+ * (modules/orders/poExpiryJob.js). Nothing else asked about it, so a booking
+ * that had passed it could still be given a PO — right up until the job next
+ * ran — and the PO consumed stock the job was about to release. Between the
+ * deadline and the job there was a window, hours wide, in which the rule
+ * simply did not exist.
+ *
+ * Worse, the window is not the only way in. The job only CANCELS; it never
+ * stops anybody raising a PO. So a booking cancelled at 03:52 and a PO request
+ * arriving at 03:53 were decided by nothing but which transaction committed
+ * first.
+ *
+ * So the rule lives here, beside the number it depends on, and the API, the
+ * job and the UI all read it. `poDueAt` was already exported for the UI
+ * countdown; this is the same arithmetic given a yes/no answer.
+ *
+ * THE BOOKING DATE IS READ THE SAME WAY THE JOB READS IT —
+ * `date || orderTimestamp || createdAt` — because a guard that disagreed with
+ * the job about when a booking was placed would refuse POs for bookings the
+ * job never expires, or admit POs for bookings it does.
+ */
+export const bookingDateOf = (row) => row?.date || row?.orderTimestamp || row?.createdAt || null;
+
+/** Elapsed time, not calendar days: 7 x 24 hours, as the job measures it. */
+const daysSince = (date) => (
+  date ? (Date.now() - new Date(date).getTime()) / (24 * 60 * 60 * 1000) : 0
+);
+
+/**
+ * Where a booking stands against its PO deadline.
+ *
+ * Three outcomes matter and they are deliberately not collapsed into one
+ * boolean, because they need different words in front of a user:
+ *
+ *   autoCancelled  the job has been and gone. The stock is already back in
+ *                  inventory and belongs to whoever books it next.
+ *   overdue        past the deadline, still live, the job has not run yet.
+ *                  The stock is still reserved — but it is forfeit, and
+ *                  letting a PO through here is the race described above.
+ *   neither        inside the window, or a PO already exists.
+ *
+ * `expired` is the union of the first two: the single question "may a PO be
+ * raised against this booking", which is what every caller actually asks.
+ */
+export const expiryState = (orders = []) => {
+  const rows = Array.isArray(orders) ? orders : [];
+  if (rows.length === 0) {
+    return {
+      dueAt: null, expired: false, overdue: false, autoCancelled: false,
+      overdueDays: 0, reason: null,
+    };
+  }
+
+  const bookedAt = bookingDateOf(rows[0]);
+  const dueAt = poDueAt(bookedAt);
+  const age = daysSince(bookedAt);
+  const past = age > PO_DEADLINE_DAYS;
+
+  // A PO already raised settles it: the booking was committed in time (or by
+  // an override), and the deadline no longer applies to it at all.
+  if (isBookingLocked(rows)) {
+    return {
+      dueAt: null, expired: false, overdue: false, autoCancelled: false,
+      overdueDays: 0, reason: null,
+    };
+  }
+
+  /**
+   * The job's own stamp, not a string match on the cancellation reason.
+   * `autoCancelledAt` is written by poExpiryJob and by nothing else, so it
+   * says "the deadline did this" without depending on wording that a future
+   * edit to the reason text could silently break.
+   */
+  const autoCancelled = rows.some((r) => Boolean(r.autoCancelledAt));
+  const allCancelled = rows.every((r) => r.status === 'Cancelled');
+  const overdue = past && !allCancelled;
+
+  const expired = autoCancelled || overdue || (allCancelled && past);
+
+  return {
+    dueAt,
+    expired,
+    overdue,
+    autoCancelled,
+    overdueDays: past ? Math.floor(age - PO_DEADLINE_DAYS) : 0,
+    reason: expired ? `No PO raised within ${PO_DEADLINE_DAYS} days` : null,
+  };
+};
+
+/**
+ * The sentence a user sees when they try to act on an expired booking.
+ *
+ * Fixed wording, in one place, because it is the only instruction the person
+ * gets: the booking is gone, the stock went back, and the way forward is a new
+ * booking priced against stock as it stands TODAY — not this one revived at
+ * last week's availability.
+ */
+export const EXPIRED_BOOKING_MESSAGE =
+  'This booking has expired. The reserved stock has been released. Please create a new booking.';
+
+/**
+ * Throws when the seven-day deadline has passed and no PO exists.
+ *
+ * DELIBERATELY NOT OVERRIDABLE, unlike the PO lock beside it. An override makes
+ * sense for a lock, which only says "this was committed already". It does not
+ * make sense here: once a booking expires its units are released, and on a
+ * busy SKU they are often someone else's within the hour. A PO raised over the
+ * top would consume stock that has been promised twice, and no permission makes
+ * that safe. The booking has to be placed again against stock that exists.
+ */
+export const assertNotExpired = (orders) => {
+  const state = expiryState(orders);
+  if (!state.expired) return state;
+  const err = new Error(EXPIRED_BOOKING_MESSAGE);
+  err.status = 409;
+  err.expiry = state;
+  throw err;
+};
+
 /** Compact lock state for API responses and UI badges. */
 export const lockState = (orders = []) => {
   const locked = isBookingLocked(orders);
@@ -176,6 +299,10 @@ export const lockState = (orders = []) => {
 export default {
   PO_DEADLINE_DAYS,
   poDueAt,
+  bookingDateOf,
+  expiryState,
+  assertNotExpired,
+  EXPIRED_BOOKING_MESSAGE,
   isPlaceholderPo,
   isPoGenerated,
   isBookingLocked,

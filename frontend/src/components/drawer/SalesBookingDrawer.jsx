@@ -18,7 +18,7 @@ import { PoCountdown } from "../ui/PoCountdown";
 import { ProductSearchDropdown } from "../ui/ProductSearchDropdown";
 import { CodeValue } from "../ui/CodeValue";
 import { BookingDetailsModal } from "../modal/BookingDetailsModal";
-import { canEditBooking, canAmendBookingItems, canRaisePo, canViewLineItemBoxNo, canViewPricing, hasPermission, PERMISSIONS } from "../../utils/permissions";
+import { canEditBooking, canAmendBookingItems, canRaisePo, poBlockedReason, canViewLineItemBoxNo, canViewPricing, hasPermission, PERMISSIONS } from "../../utils/permissions";
 import { PoConfirmModal } from "../modal/PoConfirmModal";
 import { PicklistPreview } from "../pricing/PicklistPreview";
 import { PriceTypeSelector } from "../pricing/PriceTypeSelector";
@@ -312,6 +312,15 @@ export const SalesBookingDrawer = () => {
   const editable = canAmendBookingItems(user, selected) && !standaloneIndent;
   const showBoxNo = canViewLineItemBoxNo(user);
   const mayRaise = canRaisePo(user, selected) && !standaloneIndent;
+  /**
+   * An expired booking loses the Raise PO button and gains the reason.
+   *
+   * A greyed-out button with a tooltip was the obvious alternative and is
+   * worse: the action is not temporarily unavailable, it is gone, and the next
+   * step is a different booking entirely. Saying so where the button was is
+   * the only place the person is looking.
+   */
+  const expiredReason = poBlockedReason(selected);
   const mayPrice = canViewPricing(user);
   const pricing = selected.pricing || null;
   /**
@@ -2060,6 +2069,12 @@ export const SalesBookingDrawer = () => {
                 </ERPButton>
               )}
 
+              {expiredReason && !locked && (
+                <span className="inline-flex items-start gap-2 px-3 py-2 rounded-lg bg-warning-50 border border-warning-200 text-xs font-semibold text-warning-700 max-w-md">
+                  <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  {expiredReason}
+                </span>
+              )}
               {mayRaise && !showPoBox && (
                 <ERPButton variant="primary" size="sm" onClick={() => setShowPoBox(true)} disabled={saving || dirty}
                   title={dirty ? "Save your changes before raising the PO" : "Raise the PO and lock this booking"}>

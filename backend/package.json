@@ -47,7 +47,9 @@
     "outbox:status": "node scripts/outbox-status.js",
     "outbox:requeue": "node scripts/outbox-status.js --requeue --dry-run",
     "inventory:monitor": "node scripts/inventory-monitor.js",
-    "stock:validator": "node scripts/plan-stock-validator.js"
+    "stock:validator": "node scripts/plan-stock-validator.js",
+    "activity:audit": "node scripts/audit-activity-history.js",
+    "expiry:audit": "node scripts/audit-expired-bookings.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
