@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
-import { render, screen, act, within } from "@testing-library/react";
+import { render, screen, act, within, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 /**
@@ -262,8 +262,10 @@ describe("the Sales Desk drawer's three tables", () => {
     open(booking());
     const rows = rowsOf(indentsTable());
 
+    // "Actions" because this fixture is a Super Admin, who holds
+    // edit_booking_pre_po: the indent's own edit / withdraw controls.
     expect(rows[0]).toBe(
-      "Booking ID | Indent ID | SKU / Product Code | MSIL Code | Product Name | Indent Quantity | Type | Status | Price",
+      "Booking ID | Indent ID | SKU / Product Code | MSIL Code | Product Name | Indent Quantity | Type | Status | Price | Actions",
     );
     expect(rows.join("\n")).toMatch(/SKU-PART.*Torque Wrench 1\/2in \| 14 \| Partial \|/);
     expect(rows.join("\n")).toMatch(/SKU-ZERO.*Impact Socket Set 10pc \| 25 \| Standalone \|/);
@@ -384,6 +386,7 @@ describe("the Sales Desk drawer's three tables", () => {
 
     // The money column is gone from both read-only tables; the identifiers,
     // names and quantities are operational facts and stay.
+    // No Price (no view_pricing) and no Actions (no edit_booking_pre_po).
     expect(rowsOf(indentsTable())[0]).toBe(
       "Booking ID | Indent ID | SKU / Product Code | MSIL Code | Product Name | Indent Quantity | Type | Status",
     );
@@ -405,6 +408,82 @@ describe("the Sales Desk drawer's three tables", () => {
 
     expect(within(indentsTable()).getByText("Convert")).toBeTruthy();
     expect(within(indentsTable()).getByText("Cancel")).toBeTruthy();
+  });
+
+  // ── EDITING THE INDENT ───────────────────────────────────────────────────
+
+  /**
+   * The controls are offered on BOTH kinds of line.
+   *
+   * A partial line's shortfall can also be moved from the booked table above
+   * (type the line's TOTAL), but that is a different gesture answering a
+   * different question — "how many does the customer want in all" rather than
+   * "how many are still outstanding". The desk asked for the second, so every
+   * row in this table carries it.
+   */
+  test("🔴 every indent line — partial and standalone — gets edit and withdraw", () => {
+    open(booking());
+    const rows = within(indentsTable()).getAllByRole("row").slice(1, -1);
+    expect(rows.length).toBe(3);
+    for (const row of rows) {
+      expect(within(row).getByLabelText(/^Edit the indent line for /)).toBeTruthy();
+      expect(within(row).getByLabelText(/^Withdraw the indent line for /)).toBeTruthy();
+    }
+  });
+
+  test("🔴 without edit_booking_pre_po the indent is read-only", () => {
+    useUserStore.setState({ user: { _id: "s3", role: "Sales", permissions: ["view_all_bookings", "view_pricing"] }, loading: false });
+    open(booking());
+
+    expect(rowsOf(indentsTable())[0]).not.toMatch(/Actions/);
+    expect(within(indentsTable()).queryByLabelText(/^Edit the indent line for /)).toBeNull();
+    expect(within(indentsTable()).queryByLabelText(/^Withdraw the indent line for /)).toBeNull();
+  });
+
+  test("the editor opens on the line's current SKU and quantity", async () => {
+    open(booking());
+    const row = within(indentsTable()).getAllByRole("row")[1];
+    fireEvent.click(within(row).getByLabelText(/^Edit the indent line for /));
+
+    const qty = within(indentsTable()).getByRole("spinbutton");
+    expect(qty.value).toBe("14");
+    // Save / discard replace the pencil and bin while the row is open.
+    expect(within(indentsTable()).getByLabelText(/^Save the indent line for /)).toBeTruthy();
+    expect(within(indentsTable()).getByLabelText(/^Discard the changes to /)).toBeTruthy();
+  });
+
+  /**
+   * One row at a time — see the note on `editing` in IndentsSection. Each line
+   * is its own reservation saved by its own request, so a shared draft could
+   * commit three rows and have the fourth refused.
+   */
+  test("opening one editor disables the others", () => {
+    open(booking());
+    const rows = within(indentsTable()).getAllByRole("row").slice(1, -1);
+    fireEvent.click(within(rows[0]).getByLabelText(/^Edit the indent line for /));
+
+    expect(within(rows[1]).getByLabelText(/^Edit the indent line for /).disabled).toBe(true);
+    expect(within(rows[2]).getByLabelText(/^Withdraw the indent line for /).disabled).toBe(true);
+  });
+
+  test("discarding closes the editor and changes nothing", () => {
+    open(booking());
+    const row = within(indentsTable()).getAllByRole("row")[1];
+    fireEvent.click(within(row).getByLabelText(/^Edit the indent line for /));
+    fireEvent.click(within(indentsTable()).getByLabelText(/^Discard the changes to /));
+
+    expect(within(indentsTable()).queryByRole("spinbutton")).toBeNull();
+    expect(rowsOf(indentsTable()).join(String.fromCharCode(10))).toMatch(/[|] 14 [|] Partial [|]/);
+  });
+
+  /**
+   * The sentence that stops the dangerous misreading. A desk that assumed
+   * withdrawing an indent put units back on the shelf would double-count the
+   * next time it booked against them.
+   */
+  test("🔴 the table says plainly that editing the indent moves no stock", () => {
+    open(booking());
+    expect(screen.getByText(/moves no stock: a pending indent holds none/i)).toBeTruthy();
   });
 
   test("without assign_indent_stock the decision buttons are not offered", () => {

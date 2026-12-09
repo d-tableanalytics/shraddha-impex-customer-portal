@@ -9,6 +9,7 @@ import { nextSequence, nextSequenceBlock } from '../../models/Counter.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { isDuplicateKeyError } from '../../utils/mongoSession.js';
 import { emitEvent, EVENTS } from '../../utils/eventBus.js';
+import { sendEmail } from '../../utils/mailer.js';
 
 /**
  * Alert Engine (IMS Module M8).
@@ -52,6 +53,9 @@ export const loadRules = async () => {
       delivery: stored?.delivery || 'digest',
       cooldownHours: stored?.cooldownHours ?? 24,
       notifyRoles: stored?.notifyRoles?.length ? stored.notifyRoles : ['Admin', 'Inventory Manager'],
+      // Absent on every rule written before the email channel existed, and
+      // `?? false` is what keeps those silent. See the field's note.
+      emailEnabled: stored?.emailEnabled ?? false,
     };
   };
 };
@@ -80,7 +84,7 @@ export const raiseAlert = async ({
 
     const resolved = rule || {
       enabled: true, severity: spec.severity, delivery: 'digest',
-      cooldownHours: 24, notifyRoles: ['Admin', 'Inventory Manager'],
+      cooldownHours: 24, notifyRoles: ['Admin', 'Inventory Manager'], emailEnabled: false,
     };
     if (!resolved.enabled) return { ok: true, skipped: 'rule-disabled' };
 
@@ -185,18 +189,143 @@ export const clearAlert = async ({ alertType, skuCode = null, brand = null, loca
 /**
  * Push an alert to the people who should see it.
  *
- * In-app is the ONLY live channel. Email and webhook are declared in the schema
- * and recorded as `skipped` so enabling one later is a delivery change, not a
- * data-model change — and so an operator can see that a channel exists but is
- * not switched on, rather than wondering why nothing arrived.
+ * TWO LIVE CHANNELS NOW: in-app always, and email for a rule that sets
+ * `emailEnabled`. Webhook is still declared-but-not-implemented and records as
+ * `skipped`, so an operator can see the channel exists but is not switched on
+ * rather than wondering why nothing arrived.
+ *
+ * EMAIL RIDES ON THE IN-APP DECISION — it does not make its own. It is sent
+ * from inside the branch that has already cleared `delivery === 'immediate'`,
+ * the cooldown and the create-not-touch transition, to the recipients that
+ * branch resolved. So mail can never reach somebody the bell would not, and
+ * can never fire on an occurrence the bell would not. That is what keeps one
+ * reading of "has this been notified?" true for both channels.
  *
  * Notifications are written to the EXISTING `notifications` collection rather
  * than a parallel store, so alerts appear in the same bell as everything else.
  * A second feed would mean users seeing half their notifications in each.
  */
+/** Severity → the accent colour the mail is banded with. */
+const SEVERITY_COLOUR = {
+  Critical: '#b91c1c',
+  High: '#c2410c',
+  Medium: '#a16207',
+  Low: '#15803d',
+  Info: '#334155',
+};
+
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/**
+ * The alert mail body.
+ *
+ * Deliberately plain: a table of the facts, the SKU in the subject, and no
+ * images. These land in an operations inbox and get read on a phone — the
+ * useful ones are the ones that say what happened and to which SKU before the
+ * preview text runs out.
+ *
+ * Every interpolated value is escaped. A SKU code, a supplier name and a
+ * shipment reference are all user-supplied (they arrive through the Upcoming
+ * Stock import), so none of them can be trusted into an HTML string.
+ */
+const alertEmailBody = (alert, rule) => {
+  const colour = SEVERITY_COLOUR[alert.severity] || SEVERITY_COLOUR.Info;
+  const rows = [
+    ['Alert', `${escapeHtml(ALERT_TYPES[alert.alertType]?.label || alert.alertType)} (${escapeHtml(alert.alertId)})`],
+    ['Severity', escapeHtml(alert.severity)],
+    alert.skuCode && ['SKU', escapeHtml(alert.skuCode)],
+    alert.brand && ['Brand', escapeHtml(alert.brand)],
+    alert.locationCode && ['Location', escapeHtml(alert.locationCode)],
+    ['Raised', escapeHtml(new Date(alert.firstSeenAt || Date.now()).toLocaleString('en-IN'))],
+  ].filter(Boolean);
+
+  return `
+    <div style="border-left:4px solid ${colour};padding:0 0 0 14px;margin:0 0 18px">
+      <p style="margin:0 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:${colour}">
+        ${escapeHtml(alert.severity)} &middot; ${escapeHtml(alert.category)}
+      </p>
+      <h2 style="margin:0;font-size:18px;color:#0f172a">${escapeHtml(alert.title)}</h2>
+    </div>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155">${escapeHtml(alert.message)}</p>
+    <table style="border-collapse:collapse;font-size:13px;color:#334155">
+      ${rows.map(([k, v]) => `
+        <tr>
+          <td style="padding:3px 16px 3px 0;color:#64748b">${k}</td>
+          <td style="padding:3px 0;font-weight:600">${v}</td>
+        </tr>`).join('')}
+    </table>
+    <p style="margin:20px 0 0;font-size:12px;color:#94a3b8">
+      You are receiving this because your role (${escapeHtml((rule.notifyRoles || []).join(', '))})
+      is set to be notified of this alert. It is also in your notifications in the portal.
+    </p>`;
+};
+
+/**
+ * Email the alert to the roles the rule names.
+ *
+ * ---------------------------------------------------------------------------
+ * WHAT THIS DELIBERATELY DOES NOT DECIDE
+ * ---------------------------------------------------------------------------
+ *
+ * Not WHETHER to notify, not WHO, and not HOW OFTEN. It is handed the
+ * recipients the in-app push just used, and it is only reached from the branch
+ * that has already cleared `delivery === 'immediate'`, the cooldown, and the
+ * create-not-touch transition. So mail is the same notification on a second
+ * channel, never a second notification — and a rule can never be configured
+ * into mailing somebody who would not also get the bell.
+ *
+ * NEVER THROWS. BR-57: an alert is a side-effect of business activity, never a
+ * precondition for it, and that has to survive an SMTP outage. A failure is
+ * recorded on the delivery line and the in-app push still stands.
+ */
+const mailAlert = async (alert, rule, recipients, now) => {
+  if (!rule.emailEnabled) return { status: 'skipped', reason: 'channel not enabled' };
+
+  const addresses = [...new Set(
+    recipients.map((u) => (u.email || '').trim()).filter(Boolean).map((a) => a.toLowerCase()),
+  )];
+  if (addresses.length === 0) {
+    /*
+      Worth distinguishing from a failure, and the reason this is its own
+      branch: the rule named roles that resolve to nobody with an address. That
+      is a CONFIGURATION fault — the exact shape of the bug this whole feature
+      was reported for, where no rule named the Imports team — and it should
+      read as such in the delivery record rather than as a mail that bounced.
+    */
+    return { status: 'skipped', reason: 'no active recipient has an email address', recipients: 0 };
+  }
+
+  const subject = `[${alert.severity}] ${alert.title}`;
+  const [to, ...cc] = addresses;
+
+  try {
+    const sent = await sendEmail(to, subject, alertEmailBody(alert, rule), { cc });
+    return sent
+      ? { status: 'sent', recipients: addresses.length, at: now }
+      : { status: 'failed', reason: 'mailer declined to send', recipients: addresses.length };
+  } catch (error) {
+    console.error(`[AlertEngine] Email failed for ${alert.alertId}:`, error.message);
+    return { status: 'failed', reason: error.message, recipients: addresses.length };
+  }
+};
+
 const deliver = async (alert, rule) => {
   const deliveries = [];
   const now = new Date();
+
+  /*
+    What to record on the email line, decided by whichever branch runs below.
+
+    Initialised to "not enabled" so a rule that never opts in reads exactly as
+    it did before this channel existed — the 17,000 historical alerts and every
+    future digest alert keep the same delivery record, and nothing about them
+    changed.
+  */
+  let emailOutcome = rule.emailEnabled
+    ? { status: 'skipped', reason: 'no push for this delivery mode' }
+    : { status: 'skipped', reason: 'channel not enabled' };
 
   try {
     if (rule.delivery === 'silent') {
@@ -212,17 +341,40 @@ const deliver = async (alert, rule) => {
         alertType: alert.alertType,
         skuCode: alert.skuCode,
         brand: alert.brand,
+        /*
+          ⚠ `relatedEntityId` BELONGS IN THE COOLDOWN, and leaving it out was a
+          real bug — found by the split-container test below, not by reading.
+
+          The cooldown is meant to stop ONE condition oscillating. Without this
+          line it stopped one SKU oscillating, which is a different and wrong
+          question wherever a SKU can carry more than one independent
+          condition at a time. A supplier splitting an order across two
+          containers gives two shipments of the same SKU and brand: both go
+          overdue, both correctly raise their own alert (the dedupe key names
+          the shipment), and then the second one's push was suppressed as a
+          repeat of the first. The second container's delay was never reported.
+
+          NOTHING CHANGES FOR THE OTHER SIXTEEN TYPES. They pass no
+          `relatedEntityId`, so this reads `null` and matches the prior alerts
+          that are also `null` — the same rows the query selected before.
+        */
+        relatedEntityId: alert.relatedEntityId ?? null,
         lastNotifiedAt: { $gte: cutoff },
         _id: { $ne: alert._id },
       }).lean();
 
       if (recent) {
         deliveries.push({ channel: 'in-app', status: 'skipped', at: now, reason: 'within cooldown' });
+        emailOutcome = { status: 'skipped', reason: 'within cooldown' };
       } else {
+        // `email` as well as `_id` now: the same query answers both channels,
+        // so the two can never disagree about who the audience is.
         const recipients = await User.find(
           { role: { $in: rule.notifyRoles }, status: 'Active' },
-          '_id',
+          '_id email user',
         ).lean();
+
+        emailOutcome = await mailAlert(alert, rule, recipients, now);
 
         if (recipients.length) {
           const docs = recipients.map((u) => ({
@@ -253,9 +405,16 @@ const deliver = async (alert, rule) => {
       }
     }
 
-    // Declared but not enabled — visible in the delivery record so nobody has
-    // to guess whether an email was attempted.
-    deliveries.push({ channel: 'email', status: 'skipped', at: now, reason: 'channel not enabled' });
+    /*
+      The email line is now whatever actually happened, not a constant.
+
+      `emailOutcome` is set by the branches above — including the ones that
+      never reach a recipient query, which is why it is initialised to the
+      reason that branch implies rather than left undefined. The delivery
+      record is the only place an operator can see why a mail did or did not
+      go, so "we did not get there" must be as legible as "it failed".
+    */
+    deliveries.push({ channel: 'email', at: now, ...emailOutcome });
     deliveries.push({ channel: 'webhook', status: 'skipped', at: now, reason: 'channel not enabled' });
   } catch (error) {
     deliveries.push({ channel: 'in-app', status: 'failed', at: now, reason: error.message });

@@ -42,6 +42,36 @@ export const salesApi = {
   cancelHeldIndent: async (reservationId, reason = null) =>
     (await api.post(`/sales/indents/${encodeURIComponent(reservationId)}/cancel`, { reason })).data,
 
+  /**
+   * Edit one PENDING INDENT line: its SKU, its quantity, or both.
+   *
+   * A separate endpoint from `updateItems` rather than another kind of line in
+   * its body, because the two do fundamentally different work: `updateItems`
+   * moves stock, and this moves none — an open indent holds no stock at all.
+   * Merging them would put a reservation id through a function whose every
+   * branch reserves or releases.
+   *
+   * Send only what changed; a field left out is left alone. Answers with the
+   * whole booking, because an edit here can move a SKU between the drawer's
+   * tables.
+   */
+  updateIndentLine: async (orderId, reservationId, patch) => {
+    const res = await api.patch(
+      `/sales/bookings/${encodeURIComponent(orderId)}/indents/${encodeURIComponent(reservationId)}`,
+      patch,
+    );
+    return res.data;
+  },
+
+  /** Withdraw a pending indent line. Releases no stock — it was holding none. */
+  deleteIndentLine: async (orderId, reservationId, reason = null) => {
+    const res = await api.delete(
+      `/sales/bookings/${encodeURIComponent(orderId)}/indents/${encodeURIComponent(reservationId)}`,
+      { data: { reason } },
+    );
+    return res.data;
+  },
+
   /** lines: [{ id?, skuCode, quantity }] — omit id to add a new line. */
   updateItems: async (orderId, lines) => {
     const res = await api.put(`/sales/bookings/${encodeURIComponent(orderId)}/items`, { lines });

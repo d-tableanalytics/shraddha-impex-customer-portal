@@ -47,6 +47,32 @@ const DEFAULTS = {
   // stock drift apart, so the approver hears about it once a day.
   COUNT_APPROVAL_PENDING: { delivery: 'immediate', cooldownHours: 24, notifyRoles: ['Admin', 'Inventory Manager', 'Management'] },
   COUNT_VARIANCE_PENDING: { delivery: 'digest', cooldownHours: 24, notifyRoles: ['Admin', 'Inventory Manager'] },
+  /*
+    The red row on Upcoming Stock, and the one rule that mails.
+
+    `immediate` + `emailEnabled` because this is the client's stated
+    requirement: an item turning red should reach the Imports team without
+    anybody opening a screen. It is affordable where the stock-health alerts
+    are not — a delayed shipment is a handful of rows at a time, not a
+    catalogue-sized band, and each one is a supplier conversation somebody has
+    to actually have.
+
+    `cooldownHours: 24` is belt and braces rather than the real guard. The real
+    guard is that an alert mails on CREATE only, and the dedupe index allows
+    one active alert per shipment — so a shipment that stays overdue for a
+    month is swept thirty times and mails once.
+
+    Import Team FIRST, and named at all: no seeded rule had ever included them,
+    which is why the Imports team received nothing even in-app. Admin and
+    Inventory Manager keep oversight.
+  */
+  SHIPMENT_OVERDUE: {
+    delivery: 'immediate',
+    cooldownHours: 24,
+    notifyRoles: ['Import Team', 'Admin', 'Inventory Manager'],
+    emailEnabled: true,
+  },
+
   // A stalled projection means every figure on every inventory screen is
   // quietly stale — the worst failure mode, because nothing looks broken.
   PROJECTION_FAILURE: { delivery: 'immediate', cooldownHours: 2, notifyRoles: ['Admin', 'Inventory Manager'] },
@@ -82,6 +108,10 @@ export const seedAlertRules = async () => {
           delivery: defaults.delivery || 'digest',
           cooldownHours: defaults.cooldownHours ?? 24,
           notifyRoles: defaults.notifyRoles || ['Admin', 'Inventory Manager'],
+          // Off unless the type's defaults ask for it. Only SHIPMENT_OVERDUE
+          // does — see the note on `AlertRule.emailEnabled` for why a blanket
+          // default here would be unrecoverable.
+          emailEnabled: defaults.emailEnabled ?? false,
           description: `${spec.label} — ${spec.category}. Seeded default.`,
         };
       }),

@@ -4,6 +4,7 @@ import {
   reorderBookingLines, updateBookingDetails,
   getBookingPricing, setBookingPricing, setBookingManualPricing,
   setBookingSupplyDate, convertHeldIndent, cancelHeldIndent,
+  updateBookingIndentLine, deleteBookingIndentLine,
 } from './sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
@@ -27,6 +28,46 @@ router.put(
 );
 
 router.post('/bookings/:orderId/po', authorize(PERMISSIONS.RAISE_PO), raisePo);
+
+/**
+ * ── PENDING INDENT LINES ───────────────────────────────────────────────────
+ *
+ * Edit the SKU or the quantity of an open indent line, or withdraw it.
+ *
+ * EDIT_BOOKING_PRE_PO, the same key that guards amending the booking's lines,
+ * because this IS an amendment to what the customer is owed — just to the half
+ * of it stock could not cover. Customers hold the key nowhere, so an indent
+ * stays desk-only, which matches the existing drawer: a customer may revise a
+ * booked quantity on their own booking and has never been able to touch the
+ * indent.
+ *
+ * ── WHY THE PO LOCK IS NOT APPLIED HERE ────────────────────────────────────
+ *
+ * Every other amendment route goes through `assertBookingEditable`, which
+ * refuses once the PO exists. These two deliberately do not, and the handler
+ * does not call it either.
+ *
+ * A PO is raised against the CONFIRMED part of a booking. The indent is, by
+ * definition, what the PO could NOT cover, and it stays open across the raise —
+ * that is the whole reason `openIndentLinesFor` has rows to return on a booking
+ * that has long since been committed. Locking these routes would freeze every
+ * indent on every booking that has a PO, which is most of the indents in the
+ * system, and leave the desk no way to correct demand it is still waiting on.
+ *
+ * Nothing is weakened by the omission: an open indent holds no stock and no
+ * money, so there is no committed position for the lock to be protecting. The
+ * booking's own lines remain locked exactly as they were.
+ */
+router.patch(
+  '/bookings/:orderId/indents/:reservationId',
+  authorize(PERMISSIONS.EDIT_BOOKING_PRE_PO),
+  updateBookingIndentLine,
+);
+router.delete(
+  '/bookings/:orderId/indents/:reservationId',
+  authorize(PERMISSIONS.EDIT_BOOKING_PRE_PO),
+  deleteBookingIndentLine,
+);
 
 /**
  * MSIL Supply Date (utils/msilSupply.js). Booking-level, and editable after the

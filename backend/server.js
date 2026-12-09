@@ -18,6 +18,7 @@ import './utils/brandAccess.js';
 import { seedInventoryDefaults } from './config/seedInventory.js';
 import { seedAlertRules } from './config/seedAlertRules.js';
 import { subscribeAlerts } from './modules/inventory/alert.subscriber.js';
+import { sweepOverdueShipments } from './modules/inventory/upcomingAlert.service.js';
 import { onEvent, EVENTS } from './utils/eventBus.js';
 import { sweepUploads } from './middlewares/importUpload.js';
 import { runWeeklyInventoryReport } from './modules/inventory/inventoryReport.job.js';
@@ -256,6 +257,16 @@ const startServer = async () => {
   // raised, release it where the 7-day PO deadline has passed.
   await runPoSettlement();
 
+  /*
+    Catch up the overdue-shipment alerts on boot as well as at midnight.
+
+    Without this, a process restarted at 09:00 would not notice a shipment that
+    went past its ETA overnight until the NEXT midnight — a day and a half of
+    silence on a condition the Imports team is meant to hear about promptly.
+    The daily cron owns the steady state; this owns the gap a deploy leaves.
+  */
+  await sweepOverdueShipments();
+
   /**
    * The outbox's indexes must exist BEFORE the first request is served.
    *
@@ -291,6 +302,19 @@ const startServer = async () => {
     console.log('[Cron] Running daily reservation expiry checks...');
     runReservationExpiryChecks();
     sweepUploads();
+    /*
+      Inbound shipments whose ETA has passed — the red rows on Upcoming Stock.
+
+      DAILY, AND ON THIS CRON RATHER THAN A FASTER ONE, because the condition
+      has a one-day granularity: `isOverdue` compares IST day starts, so a
+      shipment cannot become late at any moment other than midnight. Checking
+      hourly would re-ask a question whose answer provably cannot have changed.
+
+      Safe to repeat regardless — the dedupe index means a second run inside
+      the same day touches the existing alert instead of raising (and so
+      mailing) a second one.
+    */
+    sweepOverdueShipments();
     /*
      * THE HRMS RETENTION SWEEP IS NO LONGER RUN HERE.
      *

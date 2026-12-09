@@ -93,6 +93,10 @@ export default [
         "detail": "Below the allocations, the shortfall on lines that ARE in Booking Items above, as live reservations rather than the quantity frozen on the booking at confirmation — the two diverge as soon as stock arrives and auto-books part of the indent. Standalone lines are not repeated here: the two tables partition the booking's open indent, so no material is counted twice."
       },
       {
+        "title": "Edit or withdraw a Pending Indent line",
+        "detail": "The pencil and bin on each row of the Indents table. Change the line SKU, change its quantity, or withdraw it — the same three things the booked lines allow, on the half of the booking stock could not cover. Works on both kinds of row: a Standalone line (no row in Booking Items) and a Partial one (the shortfall on a line that is up there). Needs edit_booking_pre_po; one row is open at a time, and each is saved on its own. NO STOCK MOVES, in any direction: a pending indent holds none, so raising a quantity reserves nothing even when stock is free, and withdrawing a line adds nothing back to available inventory. Arriving stock is still allocated by Indent Stock Assignment and the automatic pass. Unlike every other amendment, the PO lock does not apply — the indent is what the PO could not cover and stays open across it. Every change is recorded in the Activity Log and on the booking timeline, with the old and new SKU, the old and new quantity and who made it; a SKU replacement is findable under both codes. Withdrawing the last line of a booking that is nothing but an indent closes that booking and takes it off the desk."
+      },
+      {
         "title": "MSIL Supply Date and held indents",
         "detail": "Sets the date an MSIL customer needs the goods by. Indent stock that arrives too late is held, and the desk chooses Convert (add it to the booking) or Cancel."
       },

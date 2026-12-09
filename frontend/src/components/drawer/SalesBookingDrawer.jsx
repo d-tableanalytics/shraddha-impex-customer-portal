@@ -97,6 +97,26 @@ export const SalesBookingDrawer = () => {
   const maySetSupplyDate = hasPermission(user, PERMISSIONS.EDIT_BOOKING_PRE_PO)
     || hasPermission(user, PERMISSIONS.OVERRIDE_PO_LOCK);
   const mayDecideIndent = hasPermission(user, PERMISSIONS.ASSIGN_INDENT_STOCK);
+  /*
+   * May this user correct the indent? The same key the route checks —
+   * `edit_booking_pre_po` — and nothing else. See the note at <IndentsSection>
+   * for why the drawer's own `editable` is not reused.
+   */
+  const mayEditIndent = hasPermission(user, PERMISSIONS.EDIT_BOOKING_PRE_PO);
+
+  /**
+   * The booking had nothing left after a withdrawal.
+   *
+   * A STANDALONE-indent booking has no order rows at all — it is composed
+   * entirely of its open reservations — so withdrawing the last of them leaves
+   * the server with nothing to return. Keeping the drawer open over a booking
+   * that no longer exists would show stale numbers and fail every later action
+   * with a 404, so it closes and says why.
+   */
+  const handleBookingEmptied = () => {
+    toast.success("Every indent line was withdrawn, so this booking is closed.");
+    close();
+  };
   const fetchBookings = useSalesStore((s) => s.fetchBookings);
   const refreshAfterSupplyChange = async () => {
     // A Convert here turns indent units into booked ones, which is a change to
@@ -2013,7 +2033,25 @@ export const SalesBookingDrawer = () => {
                 lines={indentRows}
                 mayPrice={mayPrice}
                 mayDecideIndent={mayDecideIndent}
+                /*
+                 * ── WHY NOT `editable` ────────────────────────────────────
+                 *
+                 * `editable` is `canAmendBookingItems(...) && !standaloneIndent`:
+                 * it carries the PO lock, and it is false outright on a booking
+                 * that is nothing but an indent. Both are right for the booked
+                 * lines and wrong here.
+                 *
+                 * An indent is what the PO could NOT cover and stays open
+                 * across the raise, so the lock must not reach it — and a
+                 * standalone-indent booking is PRECISELY the case this feature
+                 * exists for, so gating on `!standaloneIndent` would switch the
+                 * controls off exactly where they are most needed.
+                 *
+                 * So the permission is asked directly, matching the route.
+                 */
+                mayEdit={mayEditIndent}
                 onDecided={refreshAfterSupplyChange}
+                onBookingGone={handleBookingEmptied}
               />
             )}
 

@@ -8,6 +8,8 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "migrate": "node scripts/migrate.js",
+    "alerts:email": "node scripts/alert-email.js",
+    "verify:alerts": "node scripts/verify-alerts.js",
     "verify:box": "node scripts/verify-box-numbers.js",
     "verify:features": "node scripts/verify-feature-pack.js",
     "test": "node --test --experimental-test-module-mocks --test-concurrency=1 --test-reporter=spec \"tests/**/*.test.js\"",

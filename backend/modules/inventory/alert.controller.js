@@ -244,6 +244,10 @@ export const listRules = async (req, res, next) => {
         severity: rule?.severity || spec.severity,
         delivery: rule?.delivery || 'digest',
         cooldownHours: rule?.cooldownHours ?? 24,
+        // `?? false` mirrors the resolver in alert.service.js: a rule written
+        // before the email channel existed has no such field, and must read as
+        // off rather than as "unset, so default on".
+        emailEnabled: rule?.emailEnabled ?? false,
         notifyRoles: rule?.notifyRoles?.length ? rule.notifyRoles : ['Admin', 'Inventory Manager'],
         description: rule?.description ?? null,
         updatedBy: rule?.updatedBy ?? null,
@@ -292,6 +296,24 @@ export const updateRule = async (req, res, next) => {
       const n = Number(req.body.cooldownHours);
       if (!Number.isFinite(n) || n < 1) errors.push('cooldownHours must be a number of at least 1.');
       else update.cooldownHours = Math.trunc(n);
+    }
+
+    /*
+      The email switch, and the reason it must be reachable from here.
+
+      Without this the channel could only be turned on or off by editing the
+      database directly — which is no way to run a thing that sends mail to
+      people. The failure mode that matters is not "we forgot to enable it", it
+      is 2am with alerts firing into an inbox and no way to stop them short of
+      a deploy. An admin needs the switch where the rest of the rule lives.
+
+      Note this cannot WIDEN an alert's audience on its own: who hears about it
+      is still `notifyRoles`, and email is sent only where the in-app push
+      already goes (see `deliver` in alert.service.js).
+    */
+    if ('emailEnabled' in req.body) {
+      if (typeof req.body.emailEnabled !== 'boolean') errors.push('emailEnabled must be true or false.');
+      else update.emailEnabled = req.body.emailEnabled;
     }
 
     if ('notifyRoles' in req.body) {

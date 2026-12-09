@@ -12,7 +12,7 @@
  *   7. Unknown band       raises Planning, never stock-health (BR-54)
  *   8. Cooldown           suppresses the push, never the record (BR-56)
  *   9. Immutability       trigger data cannot be rewritten; alerts cannot be deleted
- *  10. Delivery           in-app only; email/webhook recorded as skipped
+ *  10. Delivery           in-app always; email only for a rule that opts in
  *
  * Sections 1–4 are static. The rest require --db.
  *
@@ -323,12 +323,29 @@ const run = async () => {
 
   // ── 10. Delivery channels ─────────────────────────────────────────────────
   console.log('\n10. DELIVERY');
-  check('email is recorded as an unenabled channel',
-    pushed1.deliveries.some((d) => d.channel === 'email' && d.status === 'skipped'));
+  /*
+    EMAIL IS NOW A LIVE CHANNEL, BUT ONLY FOR A RULE THAT OPTS IN.
+
+    This section used to assert the opposite — "in-app only; email recorded as
+    skipped", enforced partly by grepping the service for `sendMail`. That was
+    an accurate description of the module and a bad check, because it is what
+    a reported-missing feature looked like from the inside: the system was
+    working exactly as verified, and the verification said nothing about
+    whether anybody was being told.
+
+    What replaces it is the property that actually keeps mail safe — a rule
+    that has NOT opted in must still record `channel not enabled`, so the
+    sixteen pre-existing rules cannot start mailing because a channel opened.
+  */
+  check('a rule that has not opted in records email as an unenabled channel',
+    pushed1.deliveries.some((d) => d.channel === 'email' && d.status === 'skipped'
+      && d.reason === 'channel not enabled'));
   check('webhook is recorded as an unenabled channel',
     pushed1.deliveries.some((d) => d.channel === 'webhook' && d.status === 'skipped'));
-  check('no email was actually sent',
-    !/nodemailer|sendMail|smtp/i.test(service + subscriber));
+  check('emailEnabled defaults to false on the rule schema',
+    AlertRule.schema.path('emailEnabled')?.defaultValue === false);
+  check('only SHIPMENT_OVERDUE is seeded with email on',
+    (await AlertRule.find({ emailEnabled: true }).lean()).every((r) => r.alertType === 'SHIPMENT_OVERDUE'));
 
   const digest = await raiseAlert({
     alertType: 'OVERSTOCK', ...where, title: 'digest', message: 'digest',

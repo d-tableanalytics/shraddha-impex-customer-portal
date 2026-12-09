@@ -482,6 +482,9 @@ export const InventoryAlerts = () => {
             Rules decide how loudly a condition is announced, not what counts as one — a SKU is
             Critical because the health engine says so. <strong>Digest</strong> records an alert
             without pushing it; <strong>immediate</strong> pushes it to the roles listed.
+            {' '}<strong>Email</strong> sends that same push as mail as well — it never reaches
+            anyone the in-app notification would not, and only fires when a condition first
+            occurs, not on every repeat.
           </p>
 
           {rulesLoading ? (
@@ -495,6 +498,8 @@ export const InventoryAlerts = () => {
                     <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">On</th>
                     <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">Severity</th>
                     <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">Delivery</th>
+                    <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">Email</th>
+                    <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">Notifies</th>
                     <th className="text-left px-3 py-2 text-[11px] font-bold text-slate-500 uppercase">Cooldown</th>
                   </tr>
                 </thead>
@@ -533,6 +538,46 @@ export const InventoryAlerts = () => {
                         >
                           {DELIVERIES.map((d) => <option key={d} value={d}>{d}</option>)}
                         </select>
+                      </td>
+                      {/*
+                        Email, and the roles it reaches.
+
+                        DISABLED UNLESS DELIVERY IS `immediate`, because that
+                        is the truth of the engine rather than a UI opinion:
+                        mail is sent from inside the immediate branch, so a
+                        digest or silent rule with the box ticked would be a
+                        control that silently does nothing. Showing it ticked
+                        and inert is how an alert system comes to be believed
+                        and not working — the exact failure this feature was
+                        reported for.
+                      */}
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-primary-600 disabled:opacity-40"
+                          checked={r.emailEnabled}
+                          disabled={savingRule === r.alertType || r.delivery !== 'immediate'}
+                          title={
+                            r.delivery === 'immediate'
+                              ? 'Also send this alert as email to the roles listed.'
+                              : 'Email needs Delivery set to immediate — a digest alert is never pushed.'
+                          }
+                          onChange={(e) => saveRule(r.alertType, { emailEnabled: e.target.checked })}
+                        />
+                      </td>
+                      {/*
+                        Read-only here on purpose: editing a role list is a
+                        different job from tuning loudness, and a free-text
+                        box of role names next to four switches invites typos
+                        that silently address an alert to nobody. Shown because
+                        "who actually gets this" was unanswerable from this
+                        screen, and a rule addressed to the wrong roles is
+                        indistinguishable from a broken one.
+                      */}
+                      <td className="px-3 py-2">
+                        <span className="text-[11px] text-slate-500">
+                          {r.notifyRoles?.length ? r.notifyRoles.join(', ') : '—'}
+                        </span>
                       </td>
                       <td className="px-3 py-2">
                         <input

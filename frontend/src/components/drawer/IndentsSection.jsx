@@ -1,8 +1,16 @@
-import { Timer } from "lucide-react";
+import { useState } from "react";
+import { Timer, Pencil, Trash2, Save, X, Loader2 } from "lucide-react";
+import toast from "react-hot-toast";
 
 import { CodeValue } from "../ui/CodeValue";
+// The SAME picker the booked lines use, in the same `compact` table dress.
+// Reused rather than copied so the SKU search, its debounce and its spinner
+// behave identically in both tables — which is what the brief asks for when it
+// says to reuse the booked-SKU components.
+import { ProductSearchDropdown } from "../ui/ProductSearchDropdown";
 import { HeldIndentStatus } from "./MsilSupply";
 import { formatRupees } from "../../constants/pricing";
+import { useSalesStore } from "../../store/salesStore";
 
 /**
  * ── INDENTS ────────────────────────────────────────────────────────────────
@@ -67,8 +75,99 @@ export function IndentsSection({
   lines = [],
   mayPrice = false,
   mayDecideIndent = false,
+  /**
+   * May this user change the indent? `edit_booking_pre_po`, the same key that
+   * guards amending the booking's lines — decided by the drawer and passed in,
+   * so this table never asks the permission question a second way.
+   */
+  mayEdit = false,
   onDecided,
+  /** Called when a withdrawal emptied the booking; the drawer closes itself. */
+  onBookingGone,
 }) {
+  /*
+   * ── PER-ROW EDITING, NOT A DRAFT-AND-SAVE ───────────────────────────────
+   *
+   * The booked-lines table above keeps a whole `draft` array and saves it in
+   * one request, because its lines are one booking and the server replaces the
+   * set. Indent lines are not a set: each is its own reservation, each edit is
+   * its own transaction, and the server takes one at a time. A shared draft
+   * would let a desk change four rows and then discover that the second was
+   * refused — with the other three already committed and the screen showing
+   * all four as unsaved.
+   *
+   * So exactly one row is open at a time. `editing` holds its reservationId.
+   */
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ skuCode: "", quantity: "" });
+  const [busy, setBusy] = useState(null);
+
+  const saveIndentLine = useSalesStore((s) => s.saveIndentLine);
+  const removeIndentLine = useSalesStore((s) => s.removeIndentLine);
+
+  const openEditor = (line) => {
+    setEditing(line.reservationId);
+    setForm({ skuCode: line.skuCode || "", quantity: String(line.quantity ?? "") });
+  };
+  const closeEditor = () => {
+    setEditing(null);
+    setForm({ skuCode: "", quantity: "" });
+  };
+
+  const commit = async (line) => {
+    const quantity = Number(form.quantity);
+    const skuCode = String(form.skuCode || "").trim();
+    if (!skuCode) return toast.error("Pick a SKU.");
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      return toast.error("Quantity must be a whole number greater than zero. Use the bin to remove the line.");
+    }
+
+    /*
+     * Send only what MOVED. The endpoint treats an absent field as "leave it
+     * alone", so a quantity-only edit never re-sends the SKU — which keeps the
+     * server's own "did the SKU change?" branch (and the collision check it
+     * guards) off a request that did not touch it.
+     */
+    const patch = {};
+    if (skuCode !== line.skuCode) patch.skuCode = skuCode;
+    if (quantity !== line.quantity) patch.quantity = quantity;
+    if (Object.keys(patch).length === 0) return closeEditor();
+
+    setBusy(line.reservationId);
+    const res = await saveIndentLine(orderId, line.reservationId, patch);
+    setBusy(null);
+    if (!res.success) return toast.error(res.error);
+    closeEditor();
+    toast.success(
+      patch.skuCode
+        ? `${line.skuCode} → ${patch.skuCode} on the indent.`
+        : `${line.skuCode} indent set to ${quantity}.`,
+    );
+    if (res.gone) onBookingGone?.();
+    return undefined;
+  };
+
+  const withdraw = async (line) => {
+    /*
+     * Confirmed, because it cannot be undone from this screen — and the
+     * sentence says the one thing a desk might otherwise assume: nothing comes
+     * back into stock, because the line was never holding any.
+     */
+    const ok = window.confirm(
+      `Withdraw ${line.quantity} pc of ${line.skuCode} from indent ${line.indentNumber || indentNumber}?
+
+`
+      + "This removes the demand only. No stock is released — a pending indent holds none.",
+    );
+    if (!ok) return;
+
+    setBusy(line.reservationId);
+    const res = await removeIndentLine(orderId, line.reservationId);
+    setBusy(null);
+    if (!res.success) return toast.error(res.error);
+    toast.success(`${line.skuCode} withdrawn from the indent.`);
+    if (res.gone) onBookingGone?.();
+  };
   const totalQty = lines.reduce((n, l) => n + (Number(l.quantity) || 0), 0);
   const rated = lines.filter((l) => l.amount != null);
   const amount = rated.reduce((n, l) => n + l.amount, 0);
@@ -143,6 +242,13 @@ export function IndentsSection({
                   <th className="px-5 py-3 w-[110px] min-w-[110px] whitespace-nowrap">Type</th>
                   <th className="px-5 py-3 min-w-[120px] whitespace-nowrap">Status</th>
                   {mayPrice && <th className="px-5 py-3 text-right w-[130px] min-w-[130px] whitespace-nowrap">Price</th>}
+                  {/* Last, like the booked table's Remove column, so every
+                      other column keeps the position it had. */}
+                  {mayEdit && (
+                    <th className="px-5 py-3 text-center w-[96px] min-w-[96px] whitespace-nowrap">
+                      Actions
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -155,7 +261,18 @@ export function IndentsSection({
                       <CodeValue value={line.indentNumber || indentNumber} tone="muted" />
                     </td>
                     <td className="px-5 py-3">
-                      <CodeValue value={line.skuCode} />
+                      {editing === line.reservationId ? (
+                        <ProductSearchDropdown
+                          value={form.skuCode}
+                          compact
+                          placeholder="Search SKU…"
+                          onChange={(prod) =>
+                            setForm((f) => ({ ...f, skuCode: prod?.code || "" }))
+                          }
+                        />
+                      ) : (
+                        <CodeValue value={line.skuCode} />
+                      )}
                     </td>
                     <td className="px-5 py-3">
                       <CodeValue value={line.msilCode} tone="muted" />
@@ -168,7 +285,23 @@ export function IndentsSection({
                       )}
                     </td>
                     <td className="px-5 py-3 text-center font-bold text-amber-700 tabular-nums">
-                      {line.quantity}
+                      {editing === line.reservationId ? (
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          autoFocus
+                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-center text-sm font-bold tabular-nums text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                          value={form.quantity}
+                          onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") commit(line);
+                            if (e.key === "Escape") closeEditor();
+                          }}
+                        />
+                      ) : (
+                        line.quantity
+                      )}
                     </td>
                     {/*
                       Which half of the indent this row is. It is the column
@@ -230,6 +363,64 @@ export function IndentsSection({
                         )}
                       </td>
                     )}
+                    {mayEdit && (
+                      <td className="px-5 py-3">
+                        <div className="flex items-center justify-center gap-1">
+                          {busy === line.reservationId ? (
+                            <Loader2 size={16} className="animate-spin text-slate-400" />
+                          ) : editing === line.reservationId ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => commit(line)}
+                                title="Save this indent line"
+                                aria-label={`Save the indent line for ${line.skuCode}`}
+                                className="rounded-lg p-1.5 text-emerald-600 transition-colors hover:bg-emerald-50 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                              >
+                                <Save size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={closeEditor}
+                                title="Discard"
+                                aria-label={`Discard the changes to ${line.skuCode}`}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                              >
+                                <X size={16} />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditor(line)}
+                                /* One row at a time: see the note on `editing`. */
+                                disabled={Boolean(editing)}
+                                title={
+                                  editing
+                                    ? "Finish the line you are editing first"
+                                    : "Change this line's SKU or quantity"
+                                }
+                                aria-label={`Edit the indent line for ${line.skuCode}`}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-primary-50 hover:text-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                              >
+                                <Pencil size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => withdraw(line)}
+                                disabled={Boolean(editing)}
+                                title="Withdraw this indent line — releases no stock"
+                                aria-label={`Withdraw the indent line for ${line.skuCode}`}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-error-50 hover:text-error-600 focus:outline-none focus:ring-2 focus:ring-error-500 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -244,6 +435,7 @@ export function IndentsSection({
                   <td className="px-5 py-3" />
                   <td className="px-5 py-3" />
                   {mayPrice && <td className="px-5 py-3" />}
+                  {mayEdit && <td className="px-5 py-3" />}
                 </tr>
               </tfoot>
             </table>
@@ -254,6 +446,13 @@ export function IndentsSection({
             confirmation — the two diverge as soon as stock arrives and auto-books part of the
             indent. Standalone materials are owed to the customer but are not on the booking
             above — check them against the customer&apos;s PO before raising yours.
+            {mayEdit && (
+              <span className="font-semibold">
+                {" "}Editing or withdrawing a line here changes what the customer is owed and
+                moves no stock: a pending indent holds none. Arriving stock is still allocated
+                by Indent Stock Assignment.
+              </span>
+            )}
             {mayPrice && unrated > 0 && (
               <span className="font-semibold">
                 {" "}{unrated} line(s) could not be rated, so the total above leaves them out.

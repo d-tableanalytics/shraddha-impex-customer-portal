@@ -229,6 +229,61 @@ export const useSalesStore = create((set, get) => ({
     }
   },
 
+  /**
+   * Edit or withdraw one Pending Indent line.
+   *
+   * ── WHY THE WHOLE BOOKING COMES BACK ──────────────────────────────────────
+   *
+   * Both calls answer with the booking, and `selected` is replaced with it, the
+   * same way `saveItems` and `reorderLines` do. An indent edit is not local to
+   * its row: re-coding a standalone line onto a SKU the booking books moves it
+   * between the drawer's tables, changes the bifurcation tiles and changes the
+   * order value. Patching the one row would leave the rest of the drawer
+   * describing a booking that no longer exists.
+   *
+   * ── AND WHY A NULL BOOKING IS NOT AN ERROR ────────────────────────────────
+   *
+   * Withdrawing the LAST line of a standalone booking leaves nothing behind:
+   * such a booking has no order rows and is composed entirely of its open
+   * reservations, so the server answers 404 on the reload. That is the booking
+   * being emptied, not a failure, and it is reported as `gone` so the drawer
+   * can close itself and say so rather than show an error over a card that is
+   * no longer backed by anything.
+   */
+  saveIndentLine: async (orderId, reservationId, patch) => {
+    set({ saving: true });
+    try {
+      const res = await salesApi.updateIndentLine(orderId, reservationId, patch);
+      set({ selected: res.data ?? null, saving: false });
+      invalidateBookingData();
+      await get().fetchBookings();
+      return { success: true, gone: !res.data, change: res.change || null };
+    } catch (err) {
+      set({ saving: false });
+      return {
+        success: false,
+        error: err.response?.data?.message || err.message || "Could not save the indent line.",
+      };
+    }
+  },
+
+  removeIndentLine: async (orderId, reservationId, reason = null) => {
+    set({ saving: true });
+    try {
+      const res = await salesApi.deleteIndentLine(orderId, reservationId, reason);
+      set({ selected: res.data ?? null, saving: false });
+      invalidateBookingData();
+      await get().fetchBookings();
+      return { success: true, gone: !res.data, change: res.change || null };
+    } catch (err) {
+      set({ saving: false });
+      return {
+        success: false,
+        error: err.response?.data?.message || err.message || "Could not withdraw the indent line.",
+      };
+    }
+  },
+
   saveItems: async (orderId, lines) => {
     set({ saving: true });
     try {

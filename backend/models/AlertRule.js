@@ -47,6 +47,27 @@ const alertRuleSchema = new mongoose.Schema(
     // useful for conditions worth tracking but not worth interrupting anyone for.
     notifyRoles: { type: [String], default: ['Admin', 'Inventory Manager'] },
 
+    /**
+     * Also send the push as EMAIL, to the same `notifyRoles`.
+     *
+     * ⚠ DEFAULTS TO FALSE, AND THAT IS A SAFETY DECISION, NOT AN OVERSIGHT.
+     *
+     * The email channel was a hardcoded `skipped` until this field existed, so
+     * every rule in the database predates it. Defaulting to true would have
+     * switched mail on for all sixteen existing types at once, against a
+     * catalogue that has already produced 17,000+ alert records — the "muted
+     * within a week" failure the note on `delivery` describes, except by mail,
+     * where it is unrecoverable because you cannot unsend.
+     *
+     * Opting in per rule keeps the blast radius to whoever ticks the box.
+     *
+     * Email NEVER widens who hears about an alert, and never fires where the
+     * in-app push would not: it rides on the same `delivery: 'immediate'`
+     * check, the same cooldown and the same transition, so it is strictly the
+     * same notification carried on a second channel. See `deliver()`.
+     */
+    emailEnabled: { type: Boolean, default: false },
+
     description: { type: String, default: null },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },

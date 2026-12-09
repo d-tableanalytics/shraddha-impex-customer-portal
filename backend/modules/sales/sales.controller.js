@@ -36,6 +36,7 @@ import {
   openIndentBySku, openIndentsByOrder, openIndentLinesFor, awaitingDecisionByOrder,
 } from '../../utils/bookingJourney.js';
 import { runInTransaction } from '../../utils/transaction.js';
+import { updateIndentLine, deleteIndentLine } from './indentEdit.service.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
 import { settleBooking } from '../../utils/stockSettlement.js';
 import {
@@ -561,35 +562,43 @@ export const getBookings = async (req, res, next) => {
 };
 
 /** GET /api/v1/sales/bookings/:orderId — full detail for the review screen. */
+/**
+ * The booking exactly as the drawer expects it, order rows or not.
+ *
+ * Extracted from getBookingDetail so the indent-line endpoints can answer with
+ * the SAME payload rather than a second, nearly-identical shape. They have to:
+ * an indent edit can change which table a SKU belongs in, and a drawer handed
+ * a differently-shaped reply would re-derive its draft from it.
+ *
+ * Returns null when nothing by that id exists.
+ */
+const bookingDetailPayload = async (orderId, req) => {
+  const rows = await loadBooking(orderId);
+  if (!rows.length) {
+    /*
+     * No order rows is not the same as no booking. A standalone indent
+     * booking has none by construction, and the drawer has to open on it -
+     * otherwise the desk lists a row it cannot be used to work.
+     */
+    const standalone = await loadStandaloneBooking(orderId, {
+      includePricing: mayPrice(req.user),
+      indentLinesByOrder: await standaloneIndentLines(orderId, req),
+    });
+    if (!standalone) return null;
+    return (await attachCustomerDetails([standalone]))[0];
+  }
+  return (await attachCustomerDetails([
+    await shapedWithValue(rows, req, { includePricing: mayPrice(req.user) }),
+  ]))[0];
+};
+
 export const getBookingDetail = async (req, res, next) => {
   try {
-    const rows = await loadBooking(req.params.orderId);
-    if (!rows.length) {
-      /*
-       * No order rows is not the same as no booking. A standalone indent
-       * booking has none by construction, and the drawer has to open on it -
-       * otherwise the desk lists a row it cannot be used to work.
-       */
-      const standalone = await loadStandaloneBooking(req.params.orderId, {
-        includePricing: mayPrice(req.user),
-        indentLinesByOrder: await standaloneIndentLines(req.params.orderId, req),
-      });
-      if (standalone) {
-        return res.status(200).json({
-          success: true,
-          data: (await attachCustomerDetails([standalone]))[0],
-        });
-      }
-      return res.status(404).json({ success: false, message: 'Booking not found.' });
-    }
-    res.status(200).json({
-      success: true,
-      data: (await attachCustomerDetails([
-        await shapedWithValue(rows, req, { includePricing: mayPrice(req.user) }),
-      ]))[0],
-    });
+    const data = await bookingDetailPayload(req.params.orderId, req);
+    if (!data) return res.status(404).json({ success: false, message: 'Booking not found.' });
+    return res.status(200).json({ success: true, data });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -2014,5 +2023,61 @@ export const cancelHeldIndent = async (req, res, next) => {
     res.status(200).json({ success: true, message: 'Indent cancelled.', data });
   } catch (error) {
     next(error);
+  }
+};
+
+// ─── Pending Indent lines (rules: modules/sales/indentEdit.service.js) ───────
+
+/**
+ * Both handlers answer with the WHOLE booking, the same payload the drawer
+ * opened on.
+ *
+ * An indent edit is not local to its own row. Changing a standalone line's SKU
+ * to one the booking already books moves it from "standalone" to "partial",
+ * which changes the All Bookings table, the Indents table, the bifurcation
+ * tiles and the order value — none of which this endpoint could sensibly
+ * describe as a delta. Sending the booking back whole means the drawer is
+ * never left reconciling a patch against a shape it has to guess at.
+ *
+ * `booking-updated` rather than a new event, because every listener that cares
+ * about this booking is already on it (see the desk's live refresh).
+ */
+
+/** PATCH /api/v1/sales/bookings/:orderId/indents/:reservationId — Body: { skuCode?, quantity? } */
+export const updateBookingIndentLine = async (req, res, next) => {
+  try {
+    const { change } = await updateIndentLine({
+      orderId: req.params.orderId,
+      reservationId: req.params.reservationId,
+      // Absent means "leave it": null and undefined are both "not sent", and
+      // the service refuses a request that sends neither.
+      skuCode: req.body?.skuCode ?? null,
+      quantity: req.body?.quantity ?? null,
+      actor: req.user,
+      req,
+    });
+    if (change) io.emit('booking-updated', { orderId: req.params.orderId });
+    const data = await bookingDetailPayload(req.params.orderId, req);
+    return res.status(200).json({ success: true, data, change });
+  } catch (error) {
+    return sendServiceError(error, res, next);
+  }
+};
+
+/** DELETE /api/v1/sales/bookings/:orderId/indents/:reservationId — Body: { reason? } */
+export const deleteBookingIndentLine = async (req, res, next) => {
+  try {
+    const { change } = await deleteIndentLine({
+      orderId: req.params.orderId,
+      reservationId: req.params.reservationId,
+      reason: req.body?.reason ?? null,
+      actor: req.user,
+      req,
+    });
+    io.emit('booking-updated', { orderId: req.params.orderId });
+    const data = await bookingDetailPayload(req.params.orderId, req);
+    return res.status(200).json({ success: true, data, change });
+  } catch (error) {
+    return sendServiceError(error, res, next);
   }
 };

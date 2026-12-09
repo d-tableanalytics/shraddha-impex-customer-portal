@@ -37,6 +37,18 @@ export const ALERT_TYPES = {
   COUNT_APPROVAL_PENDING: { category: 'Operations', severity: 'Medium', label: 'Count Approval Pending' },
   PROJECTION_FAILURE: { category: 'Operations', severity: 'High', label: 'Projection Failure' },
   SNAPSHOT_FAILURE: { category: 'Operations', severity: 'High', label: 'Snapshot Failure' },
+  /**
+   * An inbound shipment whose expected arrival date has passed — the RED row
+   * on the Upcoming Stock screen (`statusFor` returns 'Delayed' for exactly
+   * this condition, and `STATUS.Delayed` paints it `bg-error-*`).
+   *
+   * The only alert type here that is driven by the CALENDAR rather than by a
+   * business event. Everything else in this file is raised by something a
+   * person did — a count submitted, a booking oversold, a projection run. An
+   * ETA passes while nobody touches the system at all, so there is no event to
+   * subscribe to and `upcomingAlert.service.js` sweeps for it on a schedule.
+   */
+  SHIPMENT_OVERDUE: { category: 'Operations', severity: 'High', label: 'Shipment Overdue' },
 
   // ── Configuration ───────────────────────────────────────────────────────
   FORMULA_VERSION_CHANGED: { category: 'Configuration', severity: 'High', label: 'Formula Version Changed' },
@@ -97,7 +109,16 @@ const inventoryAlertSchema = new mongoose.Schema(
     // Which module announced the condition.
     triggerSource: {
       type: String,
-      enum: ['health-projection', 'balance-projection', 'count', 'snapshot', 'config', 'system'],
+      /*
+        'upcoming-stock' is the scheduled sweep over inbound shipments, and it
+        earns its own value rather than borrowing 'system'. Every other source
+        here is a module reacting to something that happened; this one is the
+        only one that went looking on a timer, and when an operator asks why an
+        alert exists at 00:00 with no user activity behind it, that difference
+        is the answer. Folding it into 'system' would lose exactly the
+        provenance this field is for.
+      */
+      enum: ['health-projection', 'balance-projection', 'count', 'snapshot', 'config', 'system', 'upcoming-stock'],
       required: true,
     },
     // Projection values AS THEY WERE when the alert fired. Copied, never

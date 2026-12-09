@@ -44,6 +44,7 @@ import User from '../../models/User.js';
 import { bookingStatusOf, stageLabel } from '../../utils/bookingLifecycle.js';
 import { isPlaceholderPo, isPoGenerated } from '../../utils/bookingLock.js';
 import { indentIdFor, QTY_EDIT_ACTIONS } from '../../utils/bookingJourney.js';
+import { INDENT_EDIT_ACTIONS } from './indentEdit.service.js';
 import { STANDALONE_STATUS } from './standaloneBookings.js';
 
 const MINUTE = 60 * 1000;
@@ -126,6 +127,18 @@ const UPDATE_KINDS = {
   'MSIL Indent Converted': { kind: 'indent', title: 'Held indent line converted' },
   'MSIL Indent Cancelled': { kind: 'indent', title: 'Held indent line cancelled' },
   'Indent Cancelled': { kind: 'indent', title: 'Indent line cancelled' },
+  /*
+   * The desk's own corrections to the indent. Filed under 'indent' with the
+   * rest, so the screen's filter shows the whole life of a pending line —
+   * raised, edited, re-coded, withdrawn — in one place.
+   *
+   * Nothing else is needed to make these appear: they carry `meta.orderId`,
+   * which is the first branch of the history query. Named here only so they
+   * are listed with a sentence rather than their raw action string.
+   */
+  [INDENT_EDIT_ACTIONS.quantity]: { kind: 'indent', title: 'Indent quantity edited' },
+  [INDENT_EDIT_ACTIONS.sku]: { kind: 'indent', title: 'Indent SKU replaced' },
+  [INDENT_EDIT_ACTIONS.deleted]: { kind: 'indent', title: 'Indent line withdrawn' },
   'Indent Restored': { kind: 'indent', title: 'Indent moved back to the selection list' },
   'PO Generated': { kind: 'po', title: 'PO details recorded', pricing: true },
 };
