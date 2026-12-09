@@ -452,7 +452,13 @@ export default [
     "rules": [
       {
         "title": "Inventory Alerts (no screen)",
-        "detail": "Alerts are raised only by the system (low stock, count waiting for approval, oversold, snapshot or rebuild failures, configuration changes). They go to the in-app notification bell of users whose role the rule names. Acknowledge/resolve needs 'Manage Inventory Master' or 'Approve Adjustment'; rule changes need 'Configure Inventory'. The alerts page exists in code but is not routed.",
+        "detail": "Alerts are raised only by the system (low stock, count waiting for approval, oversold, snapshot or rebuild failures, configuration changes, and an inbound shipment past its expected arrival date). They go to the in-app notification bell of users whose role the rule names. Acknowledge/resolve needs 'Manage Inventory Master' or 'Approve Adjustment'; rule changes need 'Configure Inventory'. The alerts page exists in code but is not routed.",
+        "kind": "automation",
+        "verified": true
+      },
+      {
+        "title": "Overdue shipments email the Imports team",
+        "detail": "A daily job (and a check on server start) looks for inbound shipments whose expected arrival date has passed — the red 'Delayed' rows on Upcoming Stock. The first time a shipment is found late it raises an alert and emails Import Team, Admin and Inventory Manager; later runs update the same alert and send nothing, so one delay means one email. Receiving the stock, cancelling it, or moving the expected date into the future closes the alert, and a shipment that falls behind again raises a new one. Email is switched on for this alert only — every other alert stays in the notification bell.",
         "kind": "automation",
         "verified": true
       },
