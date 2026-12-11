@@ -135,7 +135,7 @@ export default [
     "functions": [
       {
         "title": "Select Customer (Sales/Admin only)",
-        "detail": "Optional. Choose an active customer and the booking belongs to them, with staff recorded as 'SI Team'; leave it empty and the booking is created on the staff member's own account. '+ Add Customer' opens Customer Management and returns with the new customer selected."
+        "detail": "Required for Sales/Admin. Choose an active customer and the booking belongs to them, with staff recorded as 'SI Team'; Add to List and Confirm Booking are refused until one is chosen. '+ Add Customer' opens Customer Management and returns with the new customer selected."
       },
       {
         "title": "Add to List",
@@ -273,7 +273,7 @@ export default [
     ],
     "steps": [
       "Open Create Booking.",
-      "Sales/Admin: optionally choose the customer in Select Customer (empty books on your own account).",
+      "Sales/Admin: choose the customer in Select Customer (required before Add to List or Confirm Booking).",
       "Search the SKU and enter a quantity in the right Multiple.",
       "Click ADD TO LIST; repeat for each item.",
       "Check the Selection List and add Remarks if needed.",
@@ -412,8 +412,7 @@ export default [
       }
     ],
     "unverified": [
-      "Bulk Upload has no Select Customer picker, so a Sales user's upload is booked to their own account — requires verification that this is intended.",
-      "Validation uses the uploader's own rules (brand, Multiple), not a customer's."
+      "Sales/Admin must choose a customer in Select Customer before uploading; the sheet is validated against and booked onto that customer."
     ]
   },
   {
