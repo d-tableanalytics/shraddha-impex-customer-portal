@@ -443,7 +443,9 @@ export const getBookings = async (req, res, next) => {
      */
     const matchedUserIds = term
       ? (await User.find(
-        { $or: [{ customerName: term }, { user: term }, { company: term }] },
+        // shopNumber: the desk's Shop No. column falls back to the customer's
+        // profile, so a booking with none stamped is still found by it.
+        { $or: [{ customerName: term }, { user: term }, { company: term }, { shopNumber: term }] },
         '_id',
       ).lean()).map((c) => c._id)
       : [];
@@ -453,6 +455,8 @@ export const getBookings = async (req, res, next) => {
         { skuCode: term },
         { company: term },
         { poNumber: term },
+        // The Shop No. stamped on the booking.
+        { shopNumber: term },
         // The SI Team column: the staff member who placed the booking.
         { createdByName: term },
         ...(matchedUserIds.length ? [{ user: { $in: matchedUserIds } }] : []),
@@ -534,13 +538,23 @@ export const getBookings = async (req, res, next) => {
      * All Bookings still holds every one of them, and the row carries its own
      * "Expired — stock released" badge wherever it appears.
      */
-    const isExpired = (b) => Boolean(b.expiry?.expired);
+    /**
+     * CANCELLED BY A PERSON is its own bucket too. It used to fall into
+     * Pending PO (or PO Generated, or Expired once a week old), so the desk
+     * could not tell a called-off booking from a live one. It stays in All
+     * Bookings and gets its own tab; it leaves the three action tabs.
+     */
+    const isCancelled = (b) => Boolean(b.cancelled);
+    const isExpired = (b) => Boolean(b.expiry?.expired) && !isCancelled(b);
+    const isPending = (b) => !b.locked && !isExpired(b) && !isCancelled(b);
+    const isGenerated = (b) => b.locked && !isCancelled(b);
 
     const meta = {
       total: everything.length,
-      pendingPo: everything.filter((b) => !b.locked && !isExpired(b)).length,
-      generated: everything.filter((b) => b.locked).length,
+      pendingPo: everything.filter(isPending).length,
+      generated: everything.filter(isGenerated).length,
       expired: everything.filter(isExpired).length,
+      cancelled: everything.filter(isCancelled).length,
       // How many of the above have nothing booked at all. Its own figure
       // because "requests we cannot fulfil yet" is a thing the desk works
       // through, and it is invisible in the other two.
@@ -548,9 +562,10 @@ export const getBookings = async (req, res, next) => {
     };
 
     let bookings = everything;
-    if (scope === 'pending') bookings = everything.filter((b) => !b.locked && !isExpired(b));
-    else if (scope === 'generated') bookings = everything.filter((b) => b.locked);
+    if (scope === 'pending') bookings = everything.filter(isPending);
+    else if (scope === 'generated') bookings = everything.filter(isGenerated);
     else if (scope === 'expired') bookings = everything.filter(isExpired);
+    else if (scope === 'cancelled') bookings = everything.filter(isCancelled);
 
     // Newest first; grouping above loses the sort order of the flat rows.
     bookings.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());

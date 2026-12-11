@@ -141,7 +141,10 @@ export const useOrderHistoryStore = create((set, get) => ({
         // customerName as well as customer: an admin looking for a person
         // types their name, and the two fields differ whenever the master
         // record carries a Customer Name.
-        [o.poNumber, o.orderNumber, o.customer, o.customerName, o.customerCompany],
+        // Shop No.: stamped on the booking, else the customer's profile —
+        // whichever the table's Shop No. column shows.
+        [o.poNumber, o.orderNumber, o.customer, o.customerName, o.customerCompany,
+          o.shopNumber, o.customerProfile?.shopNumber],
         // Both shapes are offered: `lineItems` is the per-SKU detail the
         // grouping builds, `items` is the mapped view. A booking always has the
         // first; the second is belt and braces for a row built elsewhere.

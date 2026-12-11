@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
-import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2 } from "lucide-react";
+import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2, XCircle } from "lucide-react";
 import { SearchInput } from "../../components/ui/SearchInput";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { PageHeader } from "../../components/common/PageHeader";
@@ -31,7 +31,27 @@ const SCOPES = [
   // back to the pool, so they are not work the desk can action - which is why
   // they have left Pending PO rather than sitting in it unactionable.
   { key: "expired", label: "Expired Bookings", countKey: "expired" },
+  // Called off by a person (not the expiry job). Kept visible rather than
+  // hidden, with their own tab, so the desk can still find and explain them.
+  { key: "cancelled", label: "Cancelled", countKey: "cancelled" },
 ];
+
+/**
+ * The Shop No. to show: the one stamped on the booking, else the customer's
+ * profile — the same fallback the pick list uses. The server's search matches
+ * both, so whatever this column shows can be searched for.
+ */
+export const shopNoOf = (b) => b?.shopNumber || b?.customerProfile?.shopNumber || null;
+
+/** Red badge in place of the PO badge for a cancelled booking. */
+const CancelledBadge = () => (
+  <span
+    title="This booking was cancelled"
+    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border bg-error-50 text-error-600 border-error-200"
+  >
+    <XCircle size={12} /> Cancelled
+  </span>
+);
 
 /**
  * Customer Name, Company Name and SI Team are resolved by ONE rule shared with
@@ -142,6 +162,7 @@ export const SalesDesk = () => {
     { scope: "pending", label: "Pending PO", value: meta.pendingPo ?? 0, icon: <Clock size={20} className="text-warning-600" />, bg: "bg-warning-50" },
     { scope: "generated", label: "PO Generated", value: meta.generated ?? 0, icon: <Lock size={20} className="text-slate-500" />, bg: "bg-slate-100" },
     { scope: "all", label: "Total Bookings", value: meta.total ?? 0, icon: <FileCheck2 size={20} className="text-primary-600" />, bg: "bg-primary-50" },
+    { scope: "cancelled", label: "Cancelled", value: meta.cancelled ?? 0, icon: <XCircle size={20} className="text-error-600" />, bg: "bg-error-50" },
   ];
 
   /**
@@ -162,8 +183,9 @@ export const SalesDesk = () => {
       customerName: customerNameOf(b) || "-",
       customer: companyNameOf(b) || "-",
       siTeam: siTeamOf(b) || "-",
+      shopNo: shopNoOf(b) || "-",
       date: b.date ? new Date(b.date).toLocaleDateString() : "-",
-      poStatus: b.locked ? "PO Generated" : "PO Pending",
+      poStatus: b.cancelled ? "Cancelled" : b.locked ? "PO Generated" : "PO Pending",
       // The same extra fact the badge shows on screen, so a spreadsheet of the
       // desk can be read without it.
       bookingType: b.standaloneIndent ? "Pending Indent" : "Booked",
@@ -186,6 +208,7 @@ export const SalesDesk = () => {
       { key: "customerName", label: "Customer Name" },
       { key: "customer", label: "Company Name" },
       { key: "siTeam", label: "SI Team" },
+      { key: "shopNo", label: "Shop No." },
       { key: "date", label: "Date" },
       { key: "poStatus", label: "PO Status" },
       { key: "bookingType", label: "Booking Type" },
@@ -254,7 +277,7 @@ export const SalesDesk = () => {
         Review confirmed bookings, amend them while the PO is pending, then raise the PO to lock them.
       </p>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 max-w-3xl">
         {tiles.map((t) => (
           <button
             key={t.scope}
@@ -293,7 +316,7 @@ export const SalesDesk = () => {
             className="flex-1 min-w-64 max-w-md"
             value={search}
             onChange={setSearch}
-            placeholder="Search customer name, booking, SKU, PO, SI Team…"
+            placeholder="Search customer name, booking, SKU, PO, SI Team, Shop No…"
             label="Search bookings"
             busy={refreshing}
             busyLabel="Refreshing bookings"
@@ -349,6 +372,7 @@ export const SalesDesk = () => {
               <th className="px-5 py-3 border-b border-slate-200">Customer Name</th>
               <th className="px-5 py-3 border-b border-slate-200">Company Name</th>
               <th className="px-5 py-3 border-b border-slate-200">SI Team</th>
+              <th className="px-5 py-3 border-b border-slate-200">Shop No.</th>
               <th className="px-5 py-3 border-b border-slate-200">Date</th>
               <th className="px-5 py-3 border-b border-slate-200">PO Status</th>
               <th className="px-5 py-3 border-b border-slate-200">PO Deadline</th>
@@ -370,13 +394,13 @@ export const SalesDesk = () => {
                 Name, SI Team, Date, PO Status, PO Deadline, PO Number, Items,
                 Qty, Action. */}
             {loading ? (
-              <TableSkeleton rows={8} columns={11} cellClass="px-5 py-4" />
+              <TableSkeleton rows={8} columns={12} cellClass="px-5 py-4" />
             ) : bookings.length > 0 ? (
               bookings.map((b) => (
                 <tr
                   key={b.orderId}
                   onClick={() => select(b)}
-                  className="hover:bg-slate-50 transition-colors cursor-pointer"
+                  className={`hover:bg-slate-50 transition-colors cursor-pointer ${b.cancelled ? "bg-error-50/30" : ""}`}
                 >
                   <td className="px-5 py-4 font-bold text-slate-800">{b.orderId}</td>
                   <td
@@ -406,10 +430,13 @@ export const SalesDesk = () => {
                     {siTeamOf(b) || <span className="text-slate-400">—</span>}
                   </td>
                   <td className="px-5 py-4 text-slate-600">
+                    {shopNoOf(b) || <span className="text-slate-400">—</span>}
+                  </td>
+                  <td className="px-5 py-4 text-slate-600">
                     {b.date ? new Date(b.date).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-5 py-4">
-                    <PoStatusBadge locked={b.locked} poNumber={b.poNumber} />
+                    {b.cancelled ? <CancelledBadge /> : <PoStatusBadge locked={b.locked} poNumber={b.poNumber} />}
                     {/*
                       EXPIRED IS NOT THE SAME AS CANCELLED, and the desk has to
                       be able to tell them apart at a glance. A cancellation is
@@ -464,7 +491,7 @@ export const SalesDesk = () => {
                     )}
                   </td>
                   <td className="px-5 py-4">
-                    {b.locked ? (
+                    {b.locked || b.cancelled ? (
                       <span className="text-slate-400">—</span>
                     ) : (
                       <PoCountdown dueAt={b.poDueAt} />
@@ -528,9 +555,11 @@ export const SalesDesk = () => {
               ))
             ) : (
               <tr>
-                <td colSpan={14} className="px-5 py-10 text-center text-slate-400">
+                <td colSpan={15} className="px-5 py-10 text-center text-slate-400">
                   {appliedScope === "pending"
                     ? "No bookings are waiting for a PO."
+                    : appliedScope === "cancelled"
+                    ? "No cancelled bookings."
                     : "No bookings found matching your criteria."}
                 </td>
               </tr>

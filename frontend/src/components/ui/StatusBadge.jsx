@@ -25,7 +25,7 @@ export const StatusBadge = ({ status, className }) => {
       case "completed":
         return { label: "Delivered", variant: "success" };
       case "cancelled":
-        return { label: "Cancelled", variant: "neutral" };
+        return { label: "Cancelled", variant: "danger" };
       default:
         return { label: s || "Unknown", variant: "neutral" };
     }

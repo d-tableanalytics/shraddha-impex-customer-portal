@@ -270,6 +270,16 @@ export const shapeBooking = (
      */
     statusLabel: expiry.autoCancelled ? 'Expired' : first.status,
     status: first.status,
+    /**
+     * CALLED OFF BY A PERSON — every line Cancelled, and not by the PO-expiry
+     * job (that one is `expiry.autoCancelled`, shown as Expired). Its own flag
+     * because `status` above is overwritten by the lock state spread below
+     * ('PO Pending' / 'PO Generated'), which is why the desk only ever showed
+     * those two and a cancelled booking looked pending.
+     */
+    cancelled: rows.length > 0
+      && rows.every((r) => r.status === 'Cancelled')
+      && !expiry.autoCancelled,
     remarks: first.remarks || null,
     emailId: first.emailId || null,
     phoneNumber: first.phoneNumber || null,

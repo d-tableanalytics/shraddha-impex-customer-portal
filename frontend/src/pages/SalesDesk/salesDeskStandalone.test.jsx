@@ -131,20 +131,20 @@ describe("Sales Desk — standalone indent bookings", () => {
     render(<SalesDesk />);
     await screen.findByText(STANDALONE.orderId);
     const cells = within(rowFor(STANDALONE.orderId)).getAllByRole("cell");
-    // Booking ID, Customer, Company, SI Team, Date, PO Status, PO Deadline,
+    // Booking ID, Customer, Company, SI Team, Shop No., Date, PO Status, PO Deadline,
     // PO Number, Items, Qty, ...
-    expect(cells[9].textContent.trim()).toBe("—");
+    expect(cells[10].textContent.trim()).toBe("—");
     // A booking that DID book shows its number, unchanged.
-    expect(within(rowFor(FULL.orderId)).getAllByRole("cell")[9].textContent.trim()).toBe("10");
+    expect(within(rowFor(FULL.orderId)).getAllByRole("cell")[10].textContent.trim()).toBe("10");
   });
 
   test("the quantity the customer asked for is still shown, in its own columns", async () => {
     render(<SalesDesk />);
     await screen.findByText(STANDALONE.orderId);
     const cells = within(rowFor(STANDALONE.orderId)).getAllByRole("cell");
-    expect(cells[10].textContent.trim()).toBe("25"); // Total Booking
-    expect(cells[11].textContent.trim()).toBe("0");  // Allocated — none set aside
-    expect(cells[12].textContent.trim()).toBe("25"); // Pending Indent
+    expect(cells[11].textContent.trim()).toBe("25"); // Total Booking
+    expect(cells[12].textContent.trim()).toBe("0");  // Allocated — none set aside
+    expect(cells[13].textContent.trim()).toBe("25"); // Pending Indent
   });
 
   test("it shows the ordinary columns like any other booking", async () => {
@@ -182,6 +182,6 @@ describe("Sales Desk — standalone indent bookings", () => {
     await screen.findByText(STANDALONE.orderId);
     const row = within(rowFor(STANDALONE.orderId));
     expect(row.queryByText("Pending Indent")).toBeNull();
-    expect(row.getAllByRole("cell")[9].textContent.trim()).toBe("0");
+    expect(row.getAllByRole("cell")[10].textContent.trim()).toBe("0");
   });
 });

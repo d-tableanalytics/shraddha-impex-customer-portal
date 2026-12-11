@@ -12,6 +12,11 @@ import {
 } from "../../utils/historyExportColumns";
 
 import { canUseSalesDesk } from "../../utils/permissions";
+import { StatusBadge } from "../ui/StatusBadge";
+
+/** Shop No. stamped on the booking, else the customer's profile. */
+export const historyShopNoOf = (order) =>
+  order?.shopNumber || order?.customerProfile?.shopNumber || null;
 export const OrderHistoryTable = () => {
   const {
     orders,
@@ -58,8 +63,8 @@ export const OrderHistoryTable = () => {
   // desk — Sales and Admin — the people whose names it carries. A customer's
   // own history keeps its columns; the drawer still tells them who booked.
   const showSiTeam = useUserStore((s) => canUseSalesDesk(s.user));
-  // 6 base + the booking quantity bifurcation's three.
-  const columnCount = 9 + (seesCustomers ? 2 : 0) + (showSiTeam ? 1 : 0);
+  // 6 base + Shop No. + Status + the booking quantity bifurcation's three.
+  const columnCount = 11 + (seesCustomers ? 2 : 0) + (showSiTeam ? 1 : 0);
 
   const totalPages = Math.max(1, Math.ceil(orders.length / limit));
   const currentPage = Math.min(page, totalPages);
@@ -83,7 +88,7 @@ export const OrderHistoryTable = () => {
     ...customerExportRow({
       name: order.customer,
       profile: order.customerProfile,
-      shopNumber: order.shopNumber,
+      shopNumber: historyShopNoOf(order),
       location: order.customerLocation || order.shippingAddress || order.location,
     }),
     bookingId: order.orderNumber,
@@ -189,6 +194,8 @@ export const OrderHistoryTable = () => {
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Customer Name</th>}
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Company Name</th>}
               {showSiTeam && <th className="px-5 py-3 border-b border-slate-200">SI Team</th>}
+              <th className="px-5 py-3 border-b border-slate-200">Shop No.</th>
+              <th className="px-5 py-3 border-b border-slate-200">Status</th>
               <th className="px-5 py-3 border-b border-slate-200">PO Number</th>
               <th
                 className="px-5 py-3 border-b border-slate-200 cursor-pointer hover:bg-slate-100"
@@ -228,7 +235,7 @@ export const OrderHistoryTable = () => {
               currentOrders.map((order) => (
                 <tr
                   key={order.id}
-                  className="hover:bg-slate-50 transition-colors cursor-pointer"
+                  className={`hover:bg-slate-50 transition-colors cursor-pointer ${order.status === "Cancelled" ? "bg-error-50/30" : ""}`}
                   onClick={() => setSelectedOrder(order)}
                 >
                   <td className="px-5 py-4 text-center">
@@ -319,6 +326,14 @@ export const OrderHistoryTable = () => {
                       </div>
                     </td>
                   )}
+                  <td className="px-5 py-4 text-slate-600">
+                    {historyShopNoOf(order) || <span className="text-slate-400">—</span>}
+                  </td>
+                  {/* The booking's status, Cancelled included — the customer
+                      and the admin see the same badge. */}
+                  <td className="px-5 py-4">
+                    <StatusBadge status={order.status} />
+                  </td>
                   <td className="px-5 py-4 font-medium text-slate-600">
                     {order.poNumber || "-"}
                   </td>

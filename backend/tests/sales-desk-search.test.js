@@ -119,7 +119,7 @@ describe('by customer name', () => {
     // subset match: the point of this test is that a search matching nothing
     // reports nothing on every tab, so a new counter appearing here unnoticed
     // and non-zero is precisely what it exists to catch.
-    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, standaloneIndents: 0 });
+    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, cancelled: 0, standaloneIndents: 0 });
   });
 
   test('regex characters are matched literally', async () => {
@@ -150,5 +150,39 @@ describe('the fields it already searched', () => {
 
   test('no search lists every booking', async () => {
     assert.deepEqual((await search('')).ids, [sharma, nikita, om].sort());
+  });
+});
+
+describe('by Shop No.', () => {
+  test('the customer profile shop number finds that customer’s bookings', async () => {
+    await User.updateOne({ customerName: 'Nikita Traders' }, { $set: { shopNumber: 'SHOP-77B' } });
+    assert.deepEqual((await search('shop-77')).ids, [nikita]);
+  });
+
+  test('the shop number stamped on the booking finds it too', async () => {
+    await Order.updateMany({ orderId: om }, { $set: { shopNumber: 'G-14' } });
+    assert.deepEqual((await search('g-14')).ids, [om]);
+  });
+});
+
+describe('cancelled bookings', () => {
+  test('stay listed, flagged, in their own tab and out of Pending PO', async () => {
+    await Order.updateMany({ orderId: nikita }, { $set: { status: 'Cancelled' } });
+    const all = await search('');
+    assert.equal(all.meta.total, 3);
+    assert.equal(all.meta.cancelled, 1);
+    assert.equal(all.meta.pendingPo, 2);
+    assert.equal(all.data.find((b) => b.orderId === nikita).cancelled, true);
+    assert.equal(all.data.find((b) => b.orderId === sharma).cancelled, false);
+    assert.deepEqual((await search('', 'cancelled')).ids, [nikita]);
+    assert.ok(!(await search('', 'pending')).ids.includes(nikita));
+    assert.ok(!(await search('', 'expired')).ids.includes(nikita));
+  });
+
+  test('an expiry-job cancellation is Expired, not Cancelled', async () => {
+    await Order.updateMany({ orderId: om }, { $set: { status: 'Cancelled', autoCancelledAt: new Date() } });
+    const all = await search('');
+    assert.equal(all.meta.cancelled, 0);
+    assert.deepEqual((await search('', 'expired')).ids, [om]);
   });
 });
