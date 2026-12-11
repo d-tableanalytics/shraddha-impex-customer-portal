@@ -35,6 +35,13 @@ export const companyNameOf = (booking) =>
 
 export const siTeamOf = (booking) => booking?.createdBy?.name || null;
 
+/**
+ * The Shop No. to show: the one stamped on the booking, else the customer's
+ * profile — the same fallback the pick list uses. The server's search matches
+ * both, so whatever is shown can be searched for.
+ */
+export const shopNoOf = (booking) => booking?.shopNumber || booking?.customerProfile?.shopNumber || null;
+
 /** "Sales Person A (Sales)" for a tooltip; null for the customer's own booking. */
 export const siTeamLabelOf = (booking) => {
   const name = siTeamOf(booking);
@@ -82,5 +89,5 @@ export const bookingDetailsFromCustomer = (c) => ({
 });
 
 export default {
-  customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, bookingOwnerOf, bookingDetailsFromCustomer,
+  customerNameOf, companyNameOf, siTeamOf, shopNoOf, siTeamLabelOf, bookingOwnerOf, bookingDetailsFromCustomer,
 };

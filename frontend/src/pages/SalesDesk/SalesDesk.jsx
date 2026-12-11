@@ -15,7 +15,7 @@ import { useSalesStore } from "../../store/salesStore";
 import { salesApi } from "../../services/sales";
 import { useUserStore } from "../../store/userStore";
 import { canUseSalesDesk } from "../../utils/permissions";
-import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf } from "../../utils/bookingParty";
+import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNoOf } from "../../utils/bookingParty";
 import { onIndentConverted } from "../../services/socketService";
 import { invalidateBookingData } from "../../store/invalidation";
 import toast from "react-hot-toast";
@@ -36,12 +36,10 @@ const SCOPES = [
   { key: "cancelled", label: "Cancelled", countKey: "cancelled" },
 ];
 
-/**
- * The Shop No. to show: the one stamped on the booking, else the customer's
- * profile — the same fallback the pick list uses. The server's search matches
- * both, so whatever this column shows can be searched for.
- */
-export const shopNoOf = (b) => b?.shopNumber || b?.customerProfile?.shopNumber || null;
+// The Shop No. to show (booking's, else the customer profile's). Lives in
+// utils/bookingParty.js so the booking drawer shows the same value; re-exported
+// here for existing importers.
+export { shopNoOf };
 
 /** Red badge in place of the PO badge for a cancelled booking. */
 const CancelledBadge = () => (

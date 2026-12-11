@@ -9,7 +9,7 @@ import {
 import { BookingBifurcation } from "../common/BookingBifurcation";
 import toast from "react-hot-toast";
 import { useSalesStore } from "../../store/salesStore";
-import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf } from "../../utils/bookingParty";
+import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNoOf } from "../../utils/bookingParty";
 import { useUserStore } from "../../store/userStore";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { ERPButton } from "../ui/ERPButton";
@@ -1121,6 +1121,12 @@ export const SalesBookingDrawer = () => {
                   title={companyNameOf(selected) || "No company recorded"}
                 >
                   Company: <span className="text-slate-700">{companyNameOf(selected) || "—"}</span>
+                </p>
+                <p
+                  className="mt-0.5 text-[11px] font-semibold text-slate-500 truncate"
+                  title={shopNoOf(selected) || "No shop number recorded"}
+                >
+                  Shop No.: <span className="text-slate-700">{shopNoOf(selected) || "—"}</span>
                 </p>
                 <p
                   className="mt-0.5 text-[11px] font-semibold text-slate-500 truncate"
