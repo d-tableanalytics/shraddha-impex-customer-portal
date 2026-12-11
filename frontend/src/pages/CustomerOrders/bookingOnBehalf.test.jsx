@@ -79,22 +79,41 @@ describe("Select Customer (Sales / Admin)", () => {
     expect(getCalls("/reservations")[0][1]).toEqual({ params: {} });
   });
 
-  test("a salesperson need not pick a customer: the field is optional and they book on their own account", async () => {
+  test("a salesperson MUST pick a customer: Confirm Booking is refused until one is chosen", async () => {
+    // Leftover lines on the staff member's own list, so Confirm is clickable.
+    const base = api.get.getMockImplementation();
+    api.get.mockImplementation((url, config = {}) => (url === "/reservations"
+      ? Promise.resolve({ data: { data: RESERVATIONS } })
+      : base(url, config)));
     renderAt(SALES);
     const picker = await screen.findByLabelText(/Select Customer/);
     expect(screen.getByText("+ Add Customer")).toBeTruthy();
-    // No customer chosen: the staff member's OWN list is read, with no id.
+    // The field is marked mandatory, not optional.
+    expect(picker.getAttribute("aria-required")).toBe("true");
+    expect(screen.queryByText("(optional)")).toBeNull();
     await waitFor(() => expect(getCalls("/reservations")).toHaveLength(1));
-    expect(getCalls("/reservations")[0][1]).toEqual({ params: {} });
-    // Nothing is gated on the choice: the product field is live from the start.
-    expect(screen.queryByPlaceholderText("Select a customer first")).toBeNull();
-    expect(screen.getByTestId("selection-list-for").textContent).toMatch(/your own account/i);
+    expect(screen.getByTestId("selection-list-for").textContent).toMatch(/No customer selected/i);
+
+    // Confirm with no customer: nothing is booked, no review popup, and the
+    // field says why.
+    const button = screen.getByText("CONFIRM BOOKING").closest("button");
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Select a customer before booking/);
+    expect(picker.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByTestId("review-booking-for")).toBeNull();
+    expect(api.post).not.toHaveBeenCalledWith("/reservations/confirm", expect.anything());
 
     // Searching by company name, as typed, reaches the customer lookup.
     fireEvent.change(picker, { target: { value: "xyz pvt" } });
     await waitFor(() => expect(getCalls("/users/customers").at(-1)[1].params.search).toBe("xyz pvt"));
     expect(await screen.findByText("XYZ Tools")).toBeTruthy();
     expect(screen.queryByText("Customer ABC")).toBeNull();
+
+    // Choosing a customer clears the message.
+    fireEvent.click(screen.getByText("XYZ Tools"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByTestId("selection-list-for").textContent).toMatch(/For XYZ Tools/);
   });
 
   test("choosing a customer loads THEIR list, books under their id, and can be changed", async () => {
