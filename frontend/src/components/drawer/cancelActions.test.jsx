@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 /**
  * Who is offered "Cancel booking" and "Cancel Indent".
@@ -20,7 +20,7 @@ vi.mock("../../services/api", () => ({
   refreshAccessToken: vi.fn(),
 }));
 
-import { OrderHistory } from "../../pages/OrderHistory/OrderHistory";
+import { BookingDetailPage } from "../../pages/OrderHistory/BookingDetailPage";
 import { IndentDrawer } from "./IndentDrawer";
 import { useUserStore } from "../../store/userStore";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
@@ -61,12 +61,22 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Booking History: Cancel booking", () => {
+  /* A booking is its own page now (BookingDetailPage), so this opens the
+     route rather than setting `selectedOrder` behind the list's back. The
+     view inside it is the same component the panel rendered. */
   const openBooking = async () => {
-    render(<MemoryRouter><OrderHistory /></MemoryRouter>);
+    render(
+      <MemoryRouter initialEntries={["/orders/history/BO-2026-000001"]}>
+        <Routes>
+          <Route path="/orders/history/:orderNumber" element={<BookingDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
     await waitFor(() => expect(useOrderHistoryStore.getState().allOrders.length).toBe(1));
     await waitFor(() => expect(useCartStore.getState().pendingLoaded).toBe(true));
-    act(() => useOrderHistoryStore.getState().setSelectedOrder(useOrderHistoryStore.getState().allOrders[0]));
-    await screen.findByText("Booking BO-2026-000001");
+    // Twice over: the page's own heading and the record view's. Either one
+    // appearing means the booking is open.
+    await screen.findAllByText("Booking BO-2026-000001");
   };
 
   test("is not offered to a customer", async () => {

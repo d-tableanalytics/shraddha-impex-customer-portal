@@ -29,9 +29,54 @@ import { reportStockDiscrepancy, committedElsewhere, unaccountedConsume } from '
  * unmigrated caller degrades rather than silently dropping history.
  */
 
-/** Find a product by SKU across every brand collection. */
-export const findProductBySku = async (skuCode, session = null) => {
+/**
+ * Find a product by SKU, PREFERRING the brand the caller names.
+ *
+ * ── WHY THE BRAND MATTERS ──────────────────────────────────────────────────
+ *
+ * A SKU code is unique PER BRAND, not globally: `models/Product.js` indexes
+ * `{ brand, skuCode }` unique, and the brands are discriminators on one
+ * collection. So two brands may legitimately carry the same code, and this
+ * function — which every stock-moving path reaches for — resolved it by
+ * walking the brands in registry order and taking the FIRST hit.
+ *
+ * On a shared code that is the wrong product, silently. A booking is confirmed
+ * against the right one (the confirmation paths resolve by product id), and
+ * then raising its PO, cancelling it or expiring it settles against whichever
+ * brand happens to sort first: one brand's `bookedQuantity` is left holding
+ * units nobody will ever release, and the other's inventory is debited for
+ * goods it never sold. The first brand then shows less available than it has,
+ * and the next booking against it is partly pushed onto an indent — stock on
+ * the shelf, a customer told to wait.
+ *
+ * Every caller that holds an `Order` row holds `row.brand`, which is stamped
+ * at confirmation from the product actually booked. Passing it makes the
+ * lookup exact.
+ *
+ * THE FALLBACK IS KEPT, deliberately. A `Reservation` carries no brand (see
+ * models/Reservation.js), so the indent paths genuinely cannot name one, and
+ * refusing them would break working behaviour to fix a narrower problem. They
+ * get what they always got: the first match. Named brand first, then the old
+ * sweep, so no existing caller changes behaviour and the ones that can be
+ * exact are.
+ *
+ * @param {string} skuCode
+ * @param {object|null} session
+ * @param {string|null} brand  the brand this SKU belongs to, when known
+ */
+export const findProductBySku = async (skuCode, session = null, brand = null) => {
   const opts = session ? { session } : {};
+  if (brand) {
+    for (const [Model, name] of allBrandModels()) {
+      if (String(name) !== String(brand)) continue;
+      const exact = await Model.findOne({ skuCode }, null, opts);
+      // A miss under the named brand falls through rather than returning null:
+      // a legacy row may carry a brand spelling the registry no longer uses,
+      // and answering "no such product" there would block its settlement.
+      if (exact) return exact;
+      break;
+    }
+  }
   for (const [Model] of allBrandModels()) {
     const p = await Model.findOne({ skuCode }, null, opts);
     if (p) return p;

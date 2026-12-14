@@ -94,6 +94,22 @@ const respond = ({ search = "", status = "all" } = {}) => {
 
 const rowFor = (orderId) => screen.getByText(orderId).closest("tr");
 
+/**
+ * One row's cell under a named column heading.
+ *
+ * Looked up by HEADING rather than by a hard-coded index. The indices were
+ * literal numbers with a comment listing the columns beside them, and adding a
+ * column to the desk (Shop No., 2026-12-14) silently shifted every one of them
+ * — so the tests failed for a reason that had nothing to do with what they are
+ * about. The heading is the stable fact; its position is not.
+ */
+const cellUnder = (orderId, heading) => {
+  const heads = [...screen.getAllByRole("columnheader")];
+  const idx = heads.findIndex((h) => h.textContent.trim().toLowerCase() === heading.toLowerCase());
+  expect(idx, `no "${heading}" column on the desk`).toBeGreaterThanOrEqual(0);
+  return within(rowFor(orderId)).getAllByRole("cell")[idx];
+};
+
 describe("Sales Desk — standalone indent bookings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -130,21 +146,17 @@ describe("Sales Desk — standalone indent bookings", () => {
   test("🔴 Qty is an em dash, not a zero", async () => {
     render(<SalesDesk />);
     await screen.findByText(STANDALONE.orderId);
-    const cells = within(rowFor(STANDALONE.orderId)).getAllByRole("cell");
-    // Booking ID, Customer, Company, SI Team, Date, PO Status, PO Deadline,
-    // PO Number, Items, Qty, ...
-    expect(cells[9].textContent.trim()).toBe("—");
+    expect(cellUnder(STANDALONE.orderId, "Qty").textContent.trim()).toBe("—");
     // A booking that DID book shows its number, unchanged.
-    expect(within(rowFor(FULL.orderId)).getAllByRole("cell")[9].textContent.trim()).toBe("10");
+    expect(cellUnder(FULL.orderId, "Qty").textContent.trim()).toBe("10");
   });
 
   test("the quantity the customer asked for is still shown, in its own columns", async () => {
     render(<SalesDesk />);
     await screen.findByText(STANDALONE.orderId);
-    const cells = within(rowFor(STANDALONE.orderId)).getAllByRole("cell");
-    expect(cells[10].textContent.trim()).toBe("25"); // Total Booking
-    expect(cells[11].textContent.trim()).toBe("0");  // Allocated — none set aside
-    expect(cells[12].textContent.trim()).toBe("25"); // Pending Indent
+    expect(cellUnder(STANDALONE.orderId, "Total Booking").textContent.trim()).toBe("25");
+    expect(cellUnder(STANDALONE.orderId, "Allocated").textContent.trim()).toBe("0"); // none set aside
+    expect(cellUnder(STANDALONE.orderId, "Pending Indent").textContent.trim()).toBe("25");
   });
 
   test("it shows the ordinary columns like any other booking", async () => {
@@ -182,6 +194,6 @@ describe("Sales Desk — standalone indent bookings", () => {
     await screen.findByText(STANDALONE.orderId);
     const row = within(rowFor(STANDALONE.orderId));
     expect(row.queryByText("Pending Indent")).toBeNull();
-    expect(row.getAllByRole("cell")[9].textContent.trim()).toBe("0");
+    expect(cellUnder(STANDALONE.orderId, "Qty").textContent.trim()).toBe("0");
   });
 });

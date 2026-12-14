@@ -14,8 +14,16 @@ export const reservationsApi = {
     return response.data.data || [];
   },
 
-  getPending: async () => {
-    const response = await api.get('/reservations/pending');
+  /**
+   * The indent queue. `includeCancelled` also returns the CLOSED indents
+   * (cancelled with their booking, or expired) for Indent History, which has to
+   * keep showing them; the selection list and the Booking History badge ask
+   * without it and are unaffected. See getPendingReservations on the server.
+   */
+  getPending: async ({ includeCancelled = false } = {}) => {
+    const response = await api.get('/reservations/pending', {
+      params: includeCancelled ? { include: 'cancelled' } : {},
+    });
     return response.data.data || [];
   },
 

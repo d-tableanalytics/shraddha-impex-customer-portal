@@ -22,6 +22,10 @@ export const loaders = {
   BulkUpload: () => import("../pages/BulkUpload/BulkUpload"),
   IndentHistory: () => import("../pages/IndentHistory/IndentHistory"),
   SalesDesk: () => import("../pages/SalesDesk/SalesDesk"),
+  // The full-page record views the three listings open (see DetailSurface).
+  SalesBookingPage: () => import("../pages/SalesDesk/SalesBookingPage"),
+  BookingDetailPage: () => import("../pages/OrderHistory/BookingDetailPage"),
+  IndentDetailPage: () => import("../pages/IndentHistory/IndentDetailPage"),
   Admin: () => import("../pages/Admin/Admin"),
   UserManagement: () => import("../pages/Admin/Settings/UserManagement"),
   ProductDetailsAdmin: () => import("../pages/Admin/Settings/ProductDetails"),
@@ -56,6 +60,11 @@ const ROUTE_PAGES = [
   ["/orders/bulk-upload", "BulkUpload"],
   ["/orders/indent-history", "IndentHistory"],
   ["/sales", "SalesDesk"],
+  // Patterns, not paths. These sit AFTER their listings, which are matched
+  // exactly, so a listing is never resolved to its record page.
+  ["/sales/bookings/:orderId", "SalesBookingPage"],
+  ["/orders/history/:orderNumber", "BookingDetailPage"],
+  ["/orders/indent-history/:indentNumber", "IndentDetailPage"],
   ["/admin", "Admin"],
   ["/admin/customers", "UserManagement"],
   ["/admin/users", "UserManagement"],

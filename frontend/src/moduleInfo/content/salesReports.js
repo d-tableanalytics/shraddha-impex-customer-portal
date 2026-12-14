@@ -11,7 +11,8 @@ export default [
     "key": "sales.bookings",
     "portal": "customer",
     "paths": [
-      "/sales"
+      "/sales",
+      "/sales/bookings/:orderId"
     ],
     "title": "Sales Desk",
     "overview": {
@@ -26,11 +27,23 @@ export default [
     "functions": [
       {
         "title": "Pending PO / PO Generated tabs",
-        "detail": "Lists all bookings from all customers and all brands. 'Pending PO' shows bookings still waiting for a PO; 'PO Generated' shows locked ones. The counts stay the same whichever tab is open."
+        "detail": "Lists all bookings from all customers and all brands. 'Pending PO' shows bookings still waiting for a PO and leaves out the ones that have ended — expired and cancelled bookings are not work the desk can action, and a PO cannot be raised on either. 'PO Generated' shows locked ones. 'All Bookings' still holds every one of them, cancelled included. The counts stay the same whichever tab is open."
       },
       {
         "title": "Search bookings",
-        "detail": "Finds bookings by booking ID, SKU, PO number, company, customer name, or the SI Team member who placed it."
+        "detail": "Finds bookings by booking ID, SKU, PO number, company, customer name, shop number, or the SI Team member who placed it. Every one of them matches a whole value or part of one, in any case."
+      },
+      {
+        "title": "Shop No. column",
+        "detail": "The customer's shop, as the booking recorded it. Where a booking recorded none, it falls back to the shop number on the customer's master record; a dash means neither has one."
+      },
+      {
+        "title": "Cancelled bookings",
+        "detail": "A cancelled booking stays on the desk and its PO Status column reads a red 'Cancelled'; one the 7-day deadline closed reads an amber 'PO Expired' instead, so a decision somebody took is never mistaken for a deadline that simply passed. Hover either for who or what closed it and when. Opening it offers no Cancel booking button, and the server refuses a second cancellation in any case."
+      },
+      {
+        "title": "Booking page",
+        "detail": "Clicking a booking — a row, or the eye icon — opens a page of its own at /sales/bookings/<booking id>, not a panel over the desk. Everything the desk does to a booking is there: customer and Shop No., lines, Customer Pricing, Raise PO, allocations, the indent, status and cancellation, with exactly the permissions you had before. 'Back to Sales Desk' returns to the list as you left it — same tab, same search — and the address can be bookmarked or sent to a colleague."
       },
       {
         "title": "SI Team column",
@@ -245,7 +258,7 @@ export default [
       },
       {
         "title": "7-day PO deadline",
-        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically and its reserved stock goes back into available inventory. The job checks every hour. Its open Pending Indent is closed at the same time — an indent holds no stock, so closing it adds nothing to physical inventory.",
+        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically and its reserved stock goes back into available inventory. The job checks every hour. Its open Pending Indent is closed at the same time, marked 'Expired' rather than 'Cancelled' so a deadline is never mistaken for somebody's decision — an indent holds no stock, so closing it adds nothing to physical inventory. A booking made ENTIRELY of a pending indent expires on the same clock: nothing was reserved against it, so nothing is released, and only the request is closed.",
         "kind": "expiry",
         "verified": true
       },
@@ -257,7 +270,7 @@ export default [
       },
       {
         "title": "Expired Bookings tab",
-        "detail": "Bookings nobody raised a PO for in 7 days have their own tab and have left 'Pending PO', which is for work the desk can still action. They stay in 'All Bookings' and keep their full history — nothing is deleted — and each row is badged 'Expired, stock released' so it is never mistaken for a cancellation somebody decided on.",
+        "detail": "Bookings nobody raised a PO for in 7 days have their own tab and have left 'Pending PO', which is for work the desk can still action. They stay in 'All Bookings' and keep their full history — nothing is deleted — and each row's PO Status reads 'PO Expired' so it is never mistaken for a cancellation somebody decided on. A booking already past its deadline reads 'PO Expired' straight away, before the hourly job reaches it, and the PO Deadline column reads 'Expired' rather than 'Overdue' — the deadline is not one a booking can be late for and still meet. Hover it: until the job has run it says the stock is released at the next settlement run, not that it already has been.",
         "kind": "expiry",
         "verified": true
       },
@@ -283,7 +296,7 @@ export default [
     "steps": [
       "Open Sales Desk from the sidebar.",
       "Stay on 'Pending PO' and search for the booking.",
-      "Open it and check or correct the lines against the customer's PO.",
+      "Click it to open the booking's own page, and check or correct the lines against the customer's PO.",
       "Rearrange the lines to match the PO if needed, then save.",
       "Click Raise PO, fill in the details, delivery date and price type, then press Confirm & Lock PO.",
       "Move the status forward (Ready for Dispatch, Dispatched, Delivered) as the goods move.",

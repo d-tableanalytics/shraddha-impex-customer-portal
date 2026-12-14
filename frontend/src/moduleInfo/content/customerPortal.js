@@ -420,11 +420,12 @@ export default [
     "key": "customer_portal.booking_history",
     "portal": "customer",
     "paths": [
-      "/orders/history"
+      "/orders/history",
+      "/orders/history/:orderNumber"
     ],
     "title": "Booking History",
     "overview": {
-      "what": "Lists confirmed bookings with status, PO and quantities. A side drawer shows lines, status timeline and quantity changes.",
+      "what": "Lists confirmed bookings with status, PO and quantities. Clicking one opens its own page, showing lines, status timeline and quantity changes.",
       "why": "Lets customers track their orders and staff manage the booking lifecycle.",
       "users": [
         "Customer",
@@ -435,11 +436,19 @@ export default [
     "functions": [
       {
         "title": "Search and filter",
-        "detail": "Find bookings by ID, PO, SKU or status; metric tiles show totals and a cancelled count."
+        "detail": "Find bookings by ID, PO, SKU, customer, shop number or status — a whole value or part of one, in any case; metric tiles show totals and a cancelled count."
       },
       {
-        "title": "Booking drawer",
-        "detail": "Lines, PO number, 'Booked by' (SI Team), status timeline (Booking Received → Ready for Dispatch → Dispatched → Delivered)."
+        "title": "Shop No. column (staff)",
+        "detail": "The customer's shop, as the booking recorded it, falling back to their master record. Shown beside Customer Name and Company Name for staff who see every booking; a customer's own history leaves it out, and the export carries it for everyone."
+      },
+      {
+        "title": "Cancelled bookings stay listed",
+        "detail": "A cancelled booking keeps its row, and the PO Status column says how it ended: a red 'Cancelled' where somebody called it off, an amber 'PO Expired' where no PO was raised in seven days. Filter Status to either word to see only those. It is the same column, with the same wording, as the Sales Desk. The drawer still opens, so the lines, the PO and the timeline remain readable; the Cancel booking button is gone once it is cancelled."
+      },
+      {
+        "title": "Booking page",
+        "detail": "Clicking a booking opens a page of its own at /orders/history/<booking id>, not a panel over the list: lines, PO number, 'Booked by' (SI Team), Shop No. and the status timeline (Booking Received → Ready for Dispatch → Dispatched → Delivered). 'Back to Booking History' returns to the list exactly as you left it — same search, same filters, same page — and the address can be bookmarked or sent to a colleague."
       },
       {
         "title": "Staff actions",
@@ -524,9 +533,10 @@ export default [
     "steps": [
       "Open Booking History.",
       "Search or filter for the booking.",
-      "Click a row to open the drawer.",
+      "Click a row to open the booking's page.",
       "Check lines, PO and status timeline.",
-      "Staff: update status, PO or quantities from the drawer."
+      "Staff: update status, PO or quantities there.",
+      "Use 'Back to Booking History' to return to the list as you left it."
     ],
     "warnings": [
       {
@@ -541,7 +551,8 @@ export default [
     "key": "customer_portal.indent_history",
     "portal": "customer",
     "paths": [
-      "/orders/indent-history"
+      "/orders/indent-history",
+      "/orders/indent-history/:indentNumber"
     ],
     "title": "Indent History",
     "overview": {
@@ -556,7 +567,19 @@ export default [
     "functions": [
       {
         "title": "Indent list",
-        "detail": "Indent number, linked booking (only when one really exists), PO, SKU, quantity, scheduled date."
+        "detail": "Indent number, linked booking (only when one really exists), PO, SKU, quantity, scheduled date. Staff who see every indent also get Customer Name, Company Name and Shop No."
+      },
+      {
+        "title": "Search",
+        "detail": "Find indents by indent number, booking ID, PO, SKU, MSIL code, customer or shop number — a whole value or part of one, in any case."
+      },
+      {
+        "title": "Cancelled indents stay listed",
+        "detail": "An indent cancelled with its booking, or expired, keeps its row, and the Status column reads a red 'Cancelled' or an amber 'PO Expired' instead of the row disappearing. Hover for the reason and the time. It never wears the 'In Stock' badge and is not counted in Total Indents or Total Qty — those are what is still owed — but it has a Cancelled tile of its own. Cancel indent and Schedule act only on lines that are still open."
+      },
+      {
+        "title": "Indent page",
+        "detail": "Clicking an indent opens a page of its own at /orders/indent-history/<indent number>, not a panel over the list: customer and Shop No., the linked booking, every line with its quantity and stock position, and the schedule. 'Back to Indent History' returns to the list exactly as you left it — same search, same filters, same page."
       },
       {
         "title": "Schedule availability (Admin)",

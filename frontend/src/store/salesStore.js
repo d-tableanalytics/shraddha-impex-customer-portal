@@ -148,10 +148,15 @@ export const useSalesStore = create((set, get) => ({
   close: () => set({ selected: null, pricing: null }),
 
   /**
-   * Booking History and the review drawer are two views of one booking; only
-   * one is open at a time, so each hands over to the other.
+   * Booking History — the account of what has happened to a booking — opens
+   * over whatever is showing it.
+   *
+   * It no longer CLEARS `selected`. It used to, because both were panels over
+   * the desk and two overlays at once is one too many. The review view is a
+   * page now (SalesBookingPage), and clearing `selected` from a button on that
+   * page would empty the page underneath the history panel.
    */
-  openHistory: (booking) => set({ historyFor: booking, selected: null, pricing: null }),
+  openHistory: (booking) => set({ historyFor: booking }),
   closeHistory: () => set({ historyFor: null }),
 
   /** Refresh the open booking from the server (after an edit elsewhere). */

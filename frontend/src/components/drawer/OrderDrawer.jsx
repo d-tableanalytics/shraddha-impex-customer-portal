@@ -64,7 +64,6 @@ const Fact = ({ icon: Icon, tone = "blue", label, value, hint, children }) => (
 );
 
 
-import { motion, AnimatePresence } from "framer-motion";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
 import { useUserStore } from "../../store/userStore";
 import { useBusyAction } from "../../hooks/useBusyAction";
@@ -91,8 +90,17 @@ import {
 } from "./PicklistAccess";
 import { stageLabel, AMENDABLE_STATUSES } from "../../constants/bookingLifecycle";
 import { formatDisplayDate } from "../../utils/dateValue";
+import { DetailSurface, DetailPanel } from "./DetailSurface";
 
-export const OrderDrawer = () => {
+/**
+ * @param {object}   [props]
+ * @param {boolean}  [props.asPage]  Render as the booking's own page rather
+ *        than a side panel. The BODY is identical either way — see
+ *        DetailSurface for why there is no second implementation.
+ * @param {Function} [props.onClose] What "done here" means: navigating back to
+ *        Booking History on a page, clearing the selection in a drawer.
+ */
+export const OrderDrawer = ({ asPage = false, onClose }) => {
   const {
     selectedOrder,
     setSelectedOrder,
@@ -112,6 +120,7 @@ export const OrderDrawer = () => {
     refreshSelected,
   } = useOrderHistoryStore();
   const { user } = useUserStore();
+  const dismiss = onClose || (() => setSelectedOrder(null));
   const { pendingItems, fetchPendingReservations, ensurePendingReservations } = useCartStore();
   const showMsilCode = useShowMsilCode();
   // This drawer is also the customer's own order-history view, so the box
@@ -426,23 +435,8 @@ export const OrderDrawer = () => {
   }, { error: "PDF download failed" });
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex justify-end">
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setSelectedOrder(null)}
-          className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm cursor-pointer"
-        />
-
-        <motion.div
-          initial={{ x: "100%" }}
-          animate={{ x: 0 }}
-          exit={{ x: "100%" }}
-          transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          className="relative w-full max-w-4xl bg-slate-50 h-full shadow-2xl flex flex-col z-10 overflow-hidden"
-        >
+    <DetailSurface asPage={asPage} onClose={dismiss}>
+        <DetailPanel asPage={asPage}>
           {/* Header. Two tiers: the booking's identity and its actions on the
               first row, its state on the second. Everything used to share one
               row — title, up to four badges and four buttons — which squeezed
@@ -484,12 +478,17 @@ export const OrderDrawer = () => {
                 <ERPButton variant="outline" size="sm" className="hidden sm:flex" onClick={handlePDF} loading={isExporting("pdf")}>
                   {!isExporting("pdf") && <Download size={16} className="mr-2" />} PDF
                 </ERPButton>
-                <button
-                  onClick={() => setSelectedOrder(null)}
-                  className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-                >
-                  <X size={24} />
-                </button>
+                {/* A page has a Back control above it; a second dismiss inside
+                    the card would be a third way out of a screen that is not
+                    covering anything. */}
+                {!asPage && (
+                  <button
+                    onClick={dismiss}
+                    className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
+                  >
+                    <X size={24} />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1244,7 +1243,7 @@ export const OrderDrawer = () => {
               </div>
             </div>
           )}
-        </motion.div>
+        </DetailPanel>
 
         {/* The purchase order document. Built from what the server sent, so an
             unpriced PO — or one this reader is not entitled to see the rate on
@@ -1291,7 +1290,6 @@ export const OrderDrawer = () => {
             }}
           />
         )}
-      </div>
-    </AnimatePresence>
+    </DetailSurface>
   );
 };

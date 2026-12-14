@@ -173,17 +173,42 @@ describe('two amendments at once', () => {
       })),
     ]);
 
-    const landed = results.filter((r) => r.ok);
-    assert.equal(landed.length, 1, `exactly one may take the last 10: ${JSON.stringify(results)}`);
-    assert.match(results.find((r) => !r.ok).message, /Not enough stock/);
+    /**
+     * BOTH amendments are now ACCEPTED, and the SKU is still not oversold.
+     *
+     * This case used to assert that the loser was refused outright
+     * ("Not enough stock"). That hard refusal WAS the post-PO defect: §11 of the
+     * remediation brief requires one allocation rule before and after the PO,
+     * and §9 requires an increase to take what stock there is and indent the
+     * rest. A booking that cannot be filled is short, not invalid.
+     *
+     * The safety property the case exists to protect is UNCHANGED and still
+     * asserted below, in stronger terms than before: the invariant holds, the
+     * shelf is empty, exactly one booking got the last ten units, and the other
+     * carries them as an indent rather than as stock it does not have.
+     */
+    assert.deepEqual(
+      results.map((r) => r.ok), [true, true],
+      `both amendments are accepted: ${JSON.stringify(results)}`,
+    );
 
     const stock = await stockOf(p._id);
     assert.equal(stock.available + stock.booked, stock.total, 'the invariant holds');
     assert.equal(stock.available, 0, 'the last units went to exactly one booking');
 
-    const held = (await Order.find({ skuCode: p.skuCode }).lean())
-      .reduce((n, r) => n + (r.confirmedQty || 0), 0);
+    const rows = await Order.find({ skuCode: p.skuCode }).lean();
+    const held = rows.reduce((n, r) => n + (r.confirmedQty || 0), 0);
     assert.equal(held, 30, 'the two bookings together hold what left inventory');
+
+    // One line took the last ten; the other took none and indented ten.
+    assert.deepEqual(
+      rows.map((r) => r.confirmedQty).sort((a, b) => a - b), [10, 20],
+      'exactly one of the two got the last units',
+    );
+    assert.deepEqual(
+      rows.map((r) => r.pendingQty || 0).sort((a, b) => a - b), [0, 10],
+      'the booking that missed out indented its shortfall instead of being refused',
+    );
   });
 
   test('an amendment racing a cancellation leaves one consistent outcome', async () => {

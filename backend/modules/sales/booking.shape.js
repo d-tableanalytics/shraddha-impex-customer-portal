@@ -4,6 +4,7 @@ import {
 } from '../../utils/bookingLock.js';
 import { lineAmount, labelForPriceType, normalisePriceType, asPrice } from '../../config/pricing.js';
 import { bifurcateRows } from '../../utils/bookingBifurcation.js';
+import { poStatusOf } from '../../utils/poStatus.js';
 
 /**
  * Turning Order rows into the booking object the sales desk renders.
@@ -270,6 +271,18 @@ export const shapeBooking = (
      */
     statusLabel: expiry.autoCancelled ? 'Expired' : first.status,
     status: first.status,
+    /**
+     * Where the booking stands with its PO, in the four words every screen
+     * shows: PO Generated / PO Expired / Cancelled / PO Pending.
+     *
+     * Derived by the SAME helper Booking History's endpoint uses, so the desk
+     * and the history cannot disagree about one booking — and so that "a
+     * person cancelled this" and "the deadline lapsed" stay distinguishable,
+     * which neither `status` (both are stored 'Cancelled') nor
+     * `expiry.expired` (true for either, once a week has passed) can do on
+     * its own. See utils/poStatus.js.
+     */
+    poStatus: poStatusOf(rows),
     remarks: first.remarks || null,
     emailId: first.emailId || null,
     phoneNumber: first.phoneNumber || null,

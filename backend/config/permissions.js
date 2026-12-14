@@ -694,7 +694,9 @@ export const BASELINE_ROLE_PERMISSIONS = {
     // move a quantity — which the desk needs when a customer revises an order
     // after committing it. Deliberately NOT OVERRIDE_PO_LOCK: the PO number,
     // the customer and the booking's details stay frozen against the role that
-    // raised them, and a dispatched or delivered booking is closed to this too.
+    // raised them. A DELIVERED or cancelled booking is closed to this too; a
+    // dispatched one is amendable (product decision 2026-12-11) but cannot be
+    // reduced below what has shipped. See utils/shippedQuantity.js.
     PERMISSIONS.AMEND_BOOKING_POST_PO,
     // Booking status is moved on the Sales Desk (decided 2026-10-19), and with
     // it the delivery schedule and cancelling on a customer's behalf.

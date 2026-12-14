@@ -9,7 +9,6 @@ import {
   FileText,
 } from "lucide-react";
 import { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import toast from "react-hot-toast";
 import { reservationsApi } from "../../services/reservations";
 import { useIndentHistoryStore } from "../../store/indentHistoryStore";
@@ -23,11 +22,21 @@ import { Pagination } from "../ui/Pagination";
 import { IndentScheduleSection } from "./IndentScheduleSection";
 
 import { isSuperAdmin, canCancelBookings, canUseSalesDesk } from "../../utils/permissions";
+import { DetailSurface, DetailPanel } from "./DetailSurface";
+
 const PAGE_SIZE = 10;
 
-export const IndentDrawer = () => {
+/**
+ * @param {object}   [props]
+ * @param {boolean}  [props.asPage]  Render as the indent's own page rather than
+ *        a side panel. The BODY is identical either way — see DetailSurface.
+ * @param {Function} [props.onClose] What "done here" means: navigating back to
+ *        Indent History on a page, clearing the selection in a drawer.
+ */
+export const IndentDrawer = ({ asPage = false, onClose }) => {
   const { selectedIndent, setSelectedIndent, fetchIndents } = useIndentHistoryStore();
   const { user } = useUserStore();
+  const dismiss = onClose || (() => setSelectedIndent(null));
   const showMsilCode = useShowMsilCode();
   // Customer columns/filters/cards follow the sales-desk cell (view_all_bookings),
   // not the Super Admin role name: staff granted every booking need to see whose it is.
@@ -65,7 +74,7 @@ export const IndentDrawer = () => {
       } else {
         toast.success(`Indent ${selectedIndent.indentNumber || ""} cancelled.`.trim());
       }
-      setSelectedIndent(null);
+      dismiss();
       fetchIndents();
     } finally {
       setBusy(false);
@@ -110,23 +119,8 @@ export const IndentDrawer = () => {
   const readyCount = selectedIndent.readyLines;
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex justify-end">
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setSelectedIndent(null)}
-          className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm cursor-pointer"
-        />
-
-        <motion.div
-          initial={{ x: "100%" }}
-          animate={{ x: 0 }}
-          exit={{ x: "100%" }}
-          transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          className="relative w-full max-w-4xl bg-slate-50 h-full shadow-2xl flex flex-col z-10 overflow-hidden"
-        >
+    <DetailSurface asPage={asPage} onClose={dismiss}>
+        <DetailPanel asPage={asPage}>
           {/* Header */}
           <div className="px-6 py-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-4">
@@ -153,12 +147,17 @@ export const IndentDrawer = () => {
               <ERPButton variant="outline" size="sm" className="hidden sm:flex" onClick={handlePDF} loading={isExporting("pdf")}>
                 {!isExporting("pdf") && <Download size={16} className="mr-2" />} PDF
               </ERPButton>
-              <button
-                onClick={() => setSelectedIndent(null)}
-                className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-              >
-                <X size={24} />
-              </button>
+              {/* A page has a Back control above it; a second dismiss inside
+                  the card would be a third way out of a screen that is not
+                  covering anything. */}
+              {!asPage && (
+                <button
+                  onClick={dismiss}
+                  className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
+                >
+                  <X size={24} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -175,6 +174,12 @@ export const IndentDrawer = () => {
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Customer</p>
                     <p className="text-sm font-bold text-slate-800 line-clamp-2">
                       {selectedIndent.customer}
+                    </p>
+                    {/* Shop No., the same value the Indent History column
+                        shows, so the record and the row it was opened from
+                        cannot disagree. */}
+                    <p className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                      Shop No.: <span className="text-slate-700">{selectedIndent.shopNumber || "—"}</span>
                     </p>
                   </div>
                 </div>
@@ -283,7 +288,12 @@ export const IndentDrawer = () => {
                     it is about those lines. */}
                 {/* Super Admin, not the desk cell: the server's scheduleIndent
                     refuses anyone else (reservation.controller.js). */}
-                {isSuperAdmin(user) && <IndentScheduleSection lines={lines} />}
+                {/* OPEN lines only. A cancelled or expired line is owed to
+                    nobody, so promising the customer a date for it would be a
+                    promise about nothing — and the server refuses it anyway.
+                    `openLines` is every line on an indent that has not been
+                    closed, so this is unchanged for an open indent. */}
+                {isSuperAdmin(user) && <IndentScheduleSection lines={openLines} />}
               </div>
 
               {/* Sidebar */}
@@ -393,8 +403,7 @@ export const IndentDrawer = () => {
               </div>
             </div>
           )}
-        </motion.div>
-      </div>
-    </AnimatePresence>
+        </DetailPanel>
+    </DetailSurface>
   );
 };

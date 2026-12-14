@@ -63,9 +63,35 @@ export const indentsReleased = (rows) => rows.flatMap((row) => (row.allocations 
  * so this releases nothing; it stops the remainder of a cancelled booking from
  * being assigned stock — or bought for — later.
  *
- * @returns {Promise<object[]>} the indent lines it cancelled.
+ * ── WHY THE CLOSING STATUS IS A PARAMETER ───────────────────────────────────
+ *
+ * Two different things close an indent and a desk has to tell them apart:
+ * somebody called the booking off ('Cancelled'), or the seven-day PO deadline
+ * ran out ('Expired'). They are already two different words everywhere the
+ * indent is READ — Indent History labels 'Expired' as "PO Expired", and
+ * standaloneBookings maps it to the PO Expired badge — but this, the only
+ * place that WRITES a closure, stamped 'Cancelled' on both. So an indent the
+ * deadline killed reported itself as somebody's decision.
+ *
+ * The default is 'Cancelled', so every existing caller is unchanged; the
+ * settlement job passes 'Expired'.
+ *
+ * IDEMPOTENT. The filter is the open statuses only, so a second run matches
+ * nothing and the already-closed lines keep the time and reason they were
+ * closed with. The returned array is what THIS call closed — empty on a
+ * repeat, which is how callers know not to notify twice.
+ *
+ * @param {object} args
+ * @param {string} args.orderId
+ * @param {string} args.reason
+ * @param {object} [args.session]
+ * @param {Date}   [args.at]
+ * @param {'Cancelled'|'Expired'} [args.status]  How the indent ended.
+ * @returns {Promise<object[]>} the indent lines this call closed.
  */
-export const closeBookingIndent = async ({ orderId, reason, session = null, at = new Date() }) => {
+export const closeBookingIndent = async ({
+  orderId, reason, session = null, at = new Date(), status = 'Cancelled',
+}) => {
   const opts = session ? { session } : {};
   const indentNumber = orderId.replace(/^[A-Z]+-/, 'PI-');
   const open = { indentNumber, status: { $in: ['Pending', 'Partially Confirmed'] } };
@@ -73,7 +99,7 @@ export const closeBookingIndent = async ({ orderId, reason, session = null, at =
   if (lines.length) {
     await Reservation.updateMany(
       open,
-      { $set: { status: 'Cancelled', cancelledAt: at, cancellationReason: reason } },
+      { $set: { status, cancelledAt: at, cancellationReason: reason } },
       opts,
     );
   }
@@ -103,13 +129,17 @@ export const hasPo = (row) => Boolean(row?.poGeneratedAt) || !isPlaceholderPo(ro
  *        open indent (PI-x for BO-x), with this as the reason — a cancelled or
  *        expired booking's remainder must not be booked later for a customer
  *        who no longer wants it. Done only if this call settled something.
+ * @param {'Cancelled'|'Expired'} [args.closeIndentAs]  How that indent ended.
+ *        'Cancelled' (the default, and what every pre-existing caller gets) for
+ *        a decision somebody took; 'Expired' for the seven-day deadline. See
+ *        closeBookingIndent.
  * @returns {Promise<{ rows: object[], settled: object[], blocked: string|null, indentsClosed: object[] }>}
  *          every line as read, the lines this call settled (possibly none), and
  *          the indent lines it closed.
  */
 export const settleBooking = async ({
   orderId, action, session, eligible = () => true, set = () => ({}), ctx = {}, precheck = () => null,
-  closeIndent = null, includeConsumed = false,
+  closeIndent = null, closeIndentAs = 'Cancelled', includeConsumed = false,
 }) => {
   const opts = session ? { session } : {};
   const rows = await Order.find({ orderId }, null, opts).sort(LINE_ORDER).lean();
@@ -145,7 +175,10 @@ export const settleBooking = async ({
     if (claimed.modifiedCount !== 1) continue;
 
     const qty = row.confirmedQty || 0;
-    const product = await findProductBySku(row.skuCode, session);
+    // row.brand, not a blind sweep: a SKU code is unique per brand, and
+    // settling the wrong brand leaves one holding units forever while the
+    // other is debited for goods it never sold. See findProductBySku().
+    const product = await findProductBySku(row.skuCode, session, row.brand);
     if (product && qty > 0) {
       const ok = action !== 'release'
         ? await consumeStock(product, qty, session, ctx)
@@ -163,7 +196,9 @@ export const settleBooking = async ({
   // just stops it from being assigned stock later.
   let indentsClosed = [];
   if (closeIndent && action === 'release' && settled.length) {
-    indentsClosed = await closeBookingIndent({ orderId, reason: closeIndent, session, at: now });
+    indentsClosed = await closeBookingIndent({
+      orderId, reason: closeIndent, session, at: now, status: closeIndentAs,
+    });
   }
 
   return { rows, settled, blocked: null, indentsClosed };

@@ -1,6 +1,7 @@
 import express from 'express';
 import {
-  getBookings, getBookingDetail, getBookingHistory, updateBookingItems, raisePo,
+  getBookings, getBookingDetail, getBookingHistory, getBookingPicklist,
+  updateBookingItems, raisePo,
   reorderBookingLines, updateBookingDetails,
   getBookingPricing, setBookingPricing, setBookingManualPricing,
   setBookingSupplyDate, convertHeldIndent, cancelHeldIndent,
@@ -21,6 +22,19 @@ router.get('/bookings', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookings);
 router.get('/bookings/:orderId', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingDetail);
 // The booking's full history (Sales Desk "Action"). Read-only, same gate as the detail.
 router.get('/bookings/:orderId/history', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingHistory);
+
+/**
+ * The picklist. Read-only, and refused unless a PO has actually been raised.
+ *
+ * VIEW_ALL_BOOKINGS — the desk's own gate, the same one the booking detail
+ * carries. A picklist shows nothing the detail does not; what it adds is the
+ * assertion that these units may be PICKED, which is why the PO check lives in
+ * the handler rather than in a permission. See picklist.service.js: the three
+ * refusals (no PO, cancelled, expired) apply to every caller, wildcard
+ * included, because they are statements about the booking and not about who
+ * is asking.
+ */
+router.get('/bookings/:orderId/picklist', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingPicklist);
 
 router.put(
   '/bookings/:orderId/items',

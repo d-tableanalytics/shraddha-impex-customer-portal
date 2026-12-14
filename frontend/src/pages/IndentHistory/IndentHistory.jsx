@@ -3,20 +3,22 @@ import { PageHeader } from "../../components/common/PageHeader";
 import { IndentMetricsCard } from "../../components/cards/IndentMetricsCard";
 import { IndentToolbar } from "../../components/layout/IndentToolbar";
 import { IndentHistoryTable } from "../../components/tables/IndentHistoryTable";
-import { IndentDrawer } from "../../components/drawer/IndentDrawer";
 import { useIndentHistoryStore } from "../../store/indentHistoryStore";
 import { useUserStore } from "../../store/userStore";
 
 import { canUseSalesDesk } from "../../utils/permissions";
 export const IndentHistory = () => {
-  const { fetchIndents } = useIndentHistoryStore();
+  // `ensureIndents`, not `fetchIndents`: coming BACK from an indent's own page
+  // must land on the list the reader left — same filters, same search, same
+  // page — and an unconditional re-read would blank the table on arrival.
+  const { ensureIndents } = useIndentHistoryStore();
   // Customer columns/filters/cards follow the sales-desk cell (view_all_bookings),
   // not the Super Admin role name: staff granted every booking need to see whose it is.
   const seesCustomers = useUserStore((s) => canUseSalesDesk(s.user));
 
   useEffect(() => {
-    fetchIndents();
-  }, [fetchIndents]);
+    ensureIndents();
+  }, [ensureIndents]);
 
   return (
     <div className="flex flex-col gap-6 relative">
@@ -31,9 +33,9 @@ export const IndentHistory = () => {
 
       <IndentToolbar />
 
+      {/* An indent opens as its own page (/orders/indent-history/:indentNumber),
+          so there is no panel here any more. */}
       <IndentHistoryTable />
-
-      <IndentDrawer />
     </div>
   );
 };

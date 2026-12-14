@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import {
   X, User, Hash, Calendar as CalendarIcon, Package, Lock, Timer,
   Plus, Trash2, Save, FileCheck2, Loader2, RotateCcw, AlertTriangle, Download, FileText,
@@ -9,7 +8,7 @@ import {
 import { BookingBifurcation } from "../common/BookingBifurcation";
 import toast from "react-hot-toast";
 import { useSalesStore } from "../../store/salesStore";
-import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf } from "../../utils/bookingParty";
+import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNumberOf } from "../../utils/bookingParty";
 import { useUserStore } from "../../store/userStore";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { ERPButton } from "../ui/ERPButton";
@@ -30,11 +29,15 @@ import { BookingStatusControl, reportStatusChange } from "./BookingStatusControl
 import { Modal } from "../ui/Modal";
 import { MsilSupplyDateBar, HeldIndentStatus, isMsilBooking } from "./MsilSupply";
 import { PicklistRequestsSection } from "./PicklistAccess";
-import { stageLabel, normalizeStatus } from "../../constants/bookingLifecycle";
+import { stageLabel, normalizeStatus, CLOSED_BOOKING_STATUSES } from "../../constants/bookingLifecycle";
 import { formatRupees, withGstParts, GST_LABEL, MANUAL_PRICE_TYPE, asPrice } from "../../constants/pricing";
 import { formatDisplayDate } from "../../utils/dateValue";
 import { isMultipleOf } from "../../utils/moq";
 import { onIndentConverted } from "../../services/socketService";
+import { DetailSurface, DetailPanel } from "./DetailSurface";
+// The server decides whether this booking has a picklist at all — see
+// handleOpenPicklist below.
+import { salesApi } from "../../services/sales";
 import { invalidateBookingData } from "../../store/invalidation";
 
 // Local editable copy of the booking's lines. `id` present = existing row.
@@ -77,12 +80,20 @@ const toDraft = (booking) =>
     scheduledDate: l.scheduledDate ?? null,
   }));
 
-export const SalesBookingDrawer = () => {
+/**
+ * @param {object}   [props]
+ * @param {boolean}  [props.asPage]  Render as the booking's own page rather than
+ *        a side panel. The BODY is identical either way — see DetailSurface.
+ * @param {Function} [props.onClose] What "done here" means. On a page that is
+ *        navigating back to the desk; in a drawer it is the store's close().
+ */
+export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   const {
-    selected, close, saveItems, raisePo, setPricing, setManualPricing, reorderLines, saving, reloadSelected,
+    selected, close: closeSelected, saveItems, raisePo, setPricing, setManualPricing, reorderLines, saving, reloadSelected,
     updateAllocationBatchStatus, updateBookingStatus, cancelBooking, cancelInwardAllocation, openHistory,
   } = useSalesStore();
   const { user } = useUserStore();
+  const close = onClose || closeSelected;
 
   const [draft, setDraft] = useState([]);
   const [poInput, setPoInput] = useState("");
@@ -306,8 +317,9 @@ export const SalesBookingDrawer = () => {
    * `editable` is the narrow one the ITEMS table asks: may a product be added
    * or a quantity moved. Sales holds it after the PO too
    * (AMEND_BOOKING_POST_PO), and it is closed for EVERYONE once the booking is
-   * dispatched, delivered or cancelled — `selected.amendable`, which the
-   * server sends with the booking.
+   * delivered or cancelled — `selected.amendable`, which the server sends with
+   * the booking. A DISPATCHED booking is still amendable; the server bounds it
+   * by what has actually shipped rather than refusing it outright.
    *
    * The server enforces both independently; these only decide what the screen
    * offers.
@@ -759,6 +771,45 @@ export const SalesBookingDrawer = () => {
     return downloadPicklistPdf(docModel);
   };
 
+  /**
+   * ── THE PICKLIST IS GATED ON THE PO, BY THE SERVER ──────────────────────
+   *
+   * The button used to open the preview for any booking with lines on it, so
+   * a picklist could be drawn before the PO was raised, after the booking had
+   * been cancelled, and after it expired at its seven-day deadline. There was
+   * no server check behind it either: the gate was the `disabled` attribute
+   * and nothing else.
+   *
+   * `salesApi.getPicklist` is now the authority. It is READ-ONLY — it moves no
+   * stock and stores no document — so asking is free, and its answer is about
+   * the booking as it stands RIGHT NOW rather than as this drawer last loaded
+   * it. The 409 it returns carries the sentence to show, which is why the
+   * message comes from the response and is not re-typed here.
+   *
+   * The preview itself still renders from the saved booking through
+   * `picklistFromSalesBooking`: the layout, GST and addresses are
+   * presentation, and the server decides only WHETHER there is a picklist and
+   * which units are on it. `canPicklist` below greys the button in the
+   * obvious cases so the desk is not invited to press something that will be
+   * refused — the refusal is the control, the disabled state is the courtesy.
+   */
+  const canPicklist = Boolean(locked)
+    && (selected.lines || []).length > 0
+    && !selected.expiry?.expired
+    && selected.status !== "Cancelled";
+
+  const handleOpenPicklist = async () => {
+    try {
+      await salesApi.getPicklist(selected.orderId);
+      setShowPicklist(true);
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message
+          || "This booking has no picklist yet — raise the PO first.",
+      );
+    }
+  };
+
   const handleSetPrice = async (priceType) => {
     const res = await setPricing(selected.orderId, priceType);
     if (res.success) {
@@ -810,24 +861,32 @@ export const SalesBookingDrawer = () => {
     "w-full px-2 py-1.5 text-sm border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed";
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex justify-end">
-        <motion.div
-          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          onClick={close}
-          className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm cursor-pointer"
-        />
-        <motion.div
-          initial={{ x: "100%" }} animate={{ x: 0 }} exit={{ x: "100%" }}
-          transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          className="relative w-full max-w-4xl bg-slate-50 h-full shadow-2xl flex flex-col z-10 overflow-hidden"
-        >
+    <DetailSurface asPage={asPage} onClose={close}>
+        <DetailPanel asPage={asPage}>
           {/* Header */}
           <div className="px-6 py-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-black text-slate-800">{selected.orderId}</h2>
-              <PoStatusBadge locked={locked} poNumber={selected.poNumber} />
-              {!locked && <PoCountdown dueAt={selected.poDueAt} />}
+              {/* The server's word, exactly as the desk row the reader came
+                  from showed it. It used to pass only `locked`, so this header
+                  read "PO Pending" on a booking the desk had already badged
+                  Cancelled or PO Expired — the same booking, two screens, two
+                  answers. */}
+              <PoStatusBadge
+                status={selected.poStatus}
+                locked={locked}
+                poNumber={selected.poNumber}
+                detail={[
+                  selected.cancelledAt ? `Closed ${new Date(selected.cancelledAt).toLocaleString()}` : null,
+                  selected.cancellationReason,
+                ].filter(Boolean).join(" · ") || null}
+              />
+              {!locked && selected.poStatus !== "Cancelled" && (
+                <PoCountdown
+                  dueAt={selected.poDueAt}
+                  released={Boolean(selected.expiry?.autoCancelled)}
+                />
+              )}
             </div>
             <div className="flex items-center gap-2">
               {/* The same view the desk's "Action" button opens. */}
@@ -840,12 +899,17 @@ export const SalesBookingDrawer = () => {
               >
                 <History size={15} className="mr-1.5" /> Booking History
               </ERPButton>
-            <button
-              onClick={close}
-              className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-            >
-              <X size={24} />
-            </button>
+            {/* A page has a Back control above it and a browser Back behind
+                it; a second dismiss inside the card would be a third way out
+                of a screen that is not covering anything. */}
+            {!asPage && (
+              <button
+                onClick={close}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
+              >
+                <X size={24} />
+              </button>
+            )}
             </div>
           </div>
 
@@ -876,7 +940,14 @@ export const SalesBookingDrawer = () => {
                   }}
                 />
               </div>
-              {selected.status !== "Cancelled" && (
+              {/* NOTHING LEFT TO CANCEL. Gone once the booking is closed, so a
+                  second cancellation cannot be started from here — the server
+                  answers 409 to one anyway, and offering a button that can only
+                  be refused is how a desk learns to distrust its own screen.
+                  'Expired' belongs here as well as 'Cancelled': it is what a
+                  STANDALONE booking reports when its indent was closed without
+                  being supplied, and it has no order rows to cancel at all. */}
+              {!CLOSED_BOOKING_STATUSES.includes(selected.status) && (
                 <ERPButton variant="outline" size="sm" onClick={() => setConfirmCancel(true)}
                   className="text-red-600 border-red-200 hover:bg-red-50">
                   <PackageX size={16} className="mr-2" /> Cancel booking
@@ -1140,6 +1211,16 @@ export const SalesBookingDrawer = () => {
                   title={siTeamLabelOf(selected) || "Placed by the customer"}
                 >
                   SI Team: <span className="text-slate-700">{siTeamOf(selected) || "—"}</span>
+                </p>
+                {/* Shop No. — read through the same resolver the desk column
+                    and the export use (utils/bookingParty.js), so the booking's
+                    own stamp wins over the master record here exactly as it
+                    does in the list the reader arrived from. */}
+                <p
+                  className="mt-0.5 text-[11px] font-semibold text-slate-500 truncate"
+                  title={shopNumberOf(selected) || "No shop number on the master record"}
+                >
+                  Shop No.: <span className="text-slate-700">{shopNumberOf(selected) || "—"}</span>
                 </p>
               </div>
 
@@ -1469,9 +1550,11 @@ export const SalesBookingDrawer = () => {
                       first. The desk's copy names the price schedule and shows
                       box numbers; the customer's carries neither. */}
                   <button
-                    onClick={() => setShowPicklist(true)}
-                    disabled={(selected.lines || []).length === 0}
-                    title="Preview the picklist / purchase order document"
+                    onClick={handleOpenPicklist}
+                    disabled={!canPicklist}
+                    title={canPicklist
+                      ? "Preview the picklist / purchase order document"
+                      : "A picklist can only be drawn once the PO has been raised"}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 bg-white border border-slate-200 px-3 py-1.5 rounded-lg hover:bg-slate-50 hover:text-slate-800 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Receipt size={14} /> Picklist
@@ -2152,7 +2235,7 @@ export const SalesBookingDrawer = () => {
               )}
             </div>
           </div>
-        </motion.div>
+        </DetailPanel>
 
         <Modal
           isOpen={confirmCancel}
@@ -2306,8 +2389,7 @@ export const SalesBookingDrawer = () => {
           initialPoNumber={poInput.trim()}
           saving={saving}
         />
-      </div>
-    </AnimatePresence>
+    </DetailSurface>
   );
 };
 

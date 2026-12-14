@@ -208,6 +208,24 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
     return { ok: false, code: 404, message: 'Booking not found.' };
   }
 
+  /**
+   * A CANCELLED BOOKING IS CLOSED, INCLUDING TO A STAGE CHANGE.
+   *
+   * The write below matched every line of the booking, cancelled ones
+   * included, so moving a cancelled booking to "Ready for Dispatch" rewrote
+   * its lines' status and left them reading as live work. Their stockState
+   * stays 'released' and their confirmedQty stays whatever it was, so a later
+   * amendment would re-level a reservation the line no longer holds — stock
+   * invented from a booking everybody believed was over.
+   */
+  if (rows.every((r) => r.status === 'Cancelled')) {
+    return {
+      ok: false,
+      code: 409,
+      message: 'Booking ' + orderId + ' has been cancelled. A cancelled booking cannot be moved to another stage.',
+    };
+  }
+
   const previousStatus = bookingStatusOf(rows);
 
   // The customer is emailed when the status ACTUALLY changes, and only then.
@@ -228,7 +246,13 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
 
   // `$ne` makes the write itself the guard: two requests racing on the same
   // transition cannot both modify the same row, so only one can go on to email.
-  const result = await Order.updateMany({ orderId, status: { $ne: status } }, { $set: set });
+  // `$nin` rather than `$ne`: a line cancelled on its own inside an otherwise
+  // live booking must not be swept back into the lifecycle by the booking
+  // moving on without it. Same reasoning as the guard above.
+  const result = await Order.updateMany(
+    { orderId, status: { $nin: [status, 'Cancelled'] } },
+    { $set: set },
+  );
   if (!result.modifiedCount) {
     return {
       ok: true,

@@ -1,4 +1,6 @@
+import { useNavigate } from "react-router-dom";
 import { ChevronUp, ChevronDown, Eye, FileDown, PackageX, FileSpreadsheet, MapPin, Phone, Loader2 } from "lucide-react";
+import { PoStatusBadge } from "../ui/PoStatusBadge";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import toast from "react-hot-toast";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
@@ -10,9 +12,18 @@ import { TableSearchingRow } from "../ui/TableSearchingRow";
 import {
   CUSTOMER_EXPORT_COLS, customerExportRow, exportDate, poNumberValue,
 } from "../../utils/historyExportColumns";
+import { shopNumberOf } from "../../utils/bookingParty";
+import { bookingDetailPath } from "../../routes/recordPaths";
 
 import { canUseSalesDesk } from "../../utils/permissions";
 export const OrderHistoryTable = () => {
+  /*
+   * A booking opens as its OWN PAGE, not as a panel over this table. See
+   * components/drawer/DetailSurface.jsx: the view itself is unchanged, only
+   * where it is shown.
+   */
+  const navigate = useNavigate();
+  const openBooking = (order) => navigate(bookingDetailPath(order.orderNumber));
   const {
     orders,
     loading,
@@ -23,7 +34,6 @@ export const OrderHistoryTable = () => {
     page,
     setPage,
     limit,
-    setSelectedOrder,
     selectedIds,
     toggleSelectId,
     toggleSelectAll,
@@ -51,6 +61,35 @@ export const OrderHistoryTable = () => {
     indentBookingIds.has(order.orderNumber)
     || (Boolean(order.poNumber) && indentPOs.has(order.poNumber));
 
+  /**
+   * THE PO STATUS COLUMN — the same four words the Sales Desk shows.
+   *
+   * Cancelled bookings were never filtered off this screen, and the Status
+   * filter has offered "Cancelled" for as long as it has existed — but the
+   * table had no status column at all, so the filter selected rows the reader
+   * could not then tell apart from live ones.
+   *
+   * `poStatus` is decided by the SERVER (backend/utils/poStatus.js), the same
+   * helper the desk's shape calls, so one booking cannot read 'Cancelled' here
+   * and 'PO Expired' there. It also carries the one distinction this screen
+   * could not have made for itself: a booking the seven-day job closed and one
+   * somebody cancelled share the stored status 'Cancelled', and only the job's
+   * own `autoCancelledAt` stamp tells them apart.
+   *
+   * The `poNumber` fallback is for a response cached from before the field
+   * existed; it gives the two states this screen could always work out.
+   */
+  const poRaised = (order) =>
+    Boolean(order.poNumber) && !['-', ''].includes(String(order.poNumber).trim());
+
+  /** The reason and the time, for the badge's tooltip, where there are any. */
+  const closedDetail = (order) => [
+    order.autoCancelledAt || order.cancelledAt
+      ? `Closed ${new Date(order.autoCancelledAt || order.cancelledAt).toLocaleString()}`
+      : null,
+    order.cancellationReason,
+  ].filter(Boolean).join(" · ") || null;
+
   // Customer columns/filters/cards follow the sales-desk cell (view_all_bookings),
   // not the Super Admin role name: staff granted every booking need to see whose it is.
   const seesCustomers = useUserStore((s) => canUseSalesDesk(s.user));
@@ -58,8 +97,12 @@ export const OrderHistoryTable = () => {
   // desk — Sales and Admin — the people whose names it carries. A customer's
   // own history keeps its columns; the drawer still tells them who booked.
   const showSiTeam = useUserStore((s) => canUseSalesDesk(s.user));
-  // 6 base + the booking quantity bifurcation's three.
-  const columnCount = 9 + (seesCustomers ? 2 : 0) + (showSiTeam ? 1 : 0);
+  /* 7 base + the booking quantity bifurcation's three. The customer block is
+     three columns now — Customer Name, Company Name and Shop No. — and rides
+     on the same cell as the other two: a customer's own history would show one
+     shop number repeated down every row, which is noise, not information. The
+     export still carries it for everyone (CUSTOMER_EXPORT_COLS). */
+  const columnCount = 10 + (seesCustomers ? 3 : 0) + (showSiTeam ? 1 : 0);
 
   const totalPages = Math.max(1, Math.ceil(orders.length / limit));
   const currentPage = Math.min(page, totalPages);
@@ -188,8 +231,14 @@ export const OrderHistoryTable = () => {
               <th className="px-5 py-3 border-b border-slate-200">Booking ID</th>
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Customer Name</th>}
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Company Name</th>}
+              {/* The customer's shop, as the booking stamped it (the master
+                  record is the fallback) — see shopNumberOf. Same column, same
+                  rule and same label as the Sales Desk and Indent History. */}
+              {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Shop No.</th>}
               {showSiTeam && <th className="px-5 py-3 border-b border-slate-200">SI Team</th>}
               <th className="px-5 py-3 border-b border-slate-200">PO Number</th>
+              {/* Beside the PO number it describes. */}
+              <th className="px-5 py-3 border-b border-slate-200">PO Status</th>
               <th
                 className="px-5 py-3 border-b border-slate-200 cursor-pointer hover:bg-slate-100"
                 onClick={() => handleSort("date")}
@@ -229,7 +278,7 @@ export const OrderHistoryTable = () => {
                 <tr
                   key={order.id}
                   className="hover:bg-slate-50 transition-colors cursor-pointer"
-                  onClick={() => setSelectedOrder(order)}
+                  onClick={() => openBooking(order)}
                 >
                   <td className="px-5 py-4 text-center">
                     <input
@@ -307,6 +356,19 @@ export const OrderHistoryTable = () => {
                       </div>
                     </td>
                   )}
+                  {seesCustomers && (
+                    /* A dash where neither the booking nor the master record
+                       carries a shop number — an honest blank, which says the
+                       master record needs filling in. */
+                    <td className="px-5 py-4 max-w-[140px]">
+                      <div
+                        className="text-slate-600 truncate"
+                        title={shopNumberOf(order) || 'No shop number on the master record'}
+                      >
+                        {shopNumberOf(order) || <span className="text-slate-400">—</span>}
+                      </div>
+                    </td>
+                  )}
                   {showSiTeam && (
                     /* Who placed the booking for the customer, as stored on
                        it when it was made. A dash is the customer's own. */
@@ -321,6 +383,14 @@ export const OrderHistoryTable = () => {
                   )}
                   <td className="px-5 py-4 font-medium text-slate-600">
                     {order.poNumber || "-"}
+                  </td>
+                  <td className="px-5 py-4">
+                    <PoStatusBadge
+                      status={order.poStatus}
+                      locked={poRaised(order)}
+                      poNumber={order.poNumber}
+                      detail={closedDetail(order)}
+                    />
                   </td>
                   <td className="px-5 py-4 text-slate-600">
                     {new Date(order.date).toLocaleDateString()}
@@ -343,7 +413,7 @@ export const OrderHistoryTable = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedOrder(order);
+                        openBooking(order);
                       }}
                       className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors focus:outline-none"
                       title="View Details"

@@ -7,7 +7,7 @@ import { useState, useMemo } from "react";
 import { useUserStore } from "../../store/userStore";
 import { BOOKING_LIFECYCLE } from "../../constants/bookingLifecycle";
 import {
-  CUSTOMER_EXPORT_COLS, customerExportRow, exportDate, poNumberValue,
+  CUSTOMER_EXPORT_COLS, customerExportRow, exportDate, poNumberValue, orNa,
 } from "../../utils/historyExportColumns";
 import toast from "react-hot-toast";
 import { Loader2 } from "lucide-react";
@@ -71,6 +71,7 @@ export const OrderToolbar = () => {
           orderNumber: b.orderNumber,
           siTeam: b.siTeam,
           poNumber: b.poNumber,
+          poStatus: b.poStatus,
           status: b.status,
           date: b.date,
           skuCode: li.skuCode,
@@ -91,6 +92,9 @@ export const OrderToolbar = () => {
     // N/A rather than blank when no PO has been raised, and '-' — which is how
     // an unraised PO is stored — reads as no PO rather than as a number.
     { key: 'poNumber', label: 'PO Number', format: poNumberValue },
+    // The server's own word, beside the number it describes, so the sheet and
+    // the column on screen say the same thing — see backend/utils/poStatus.js.
+    { key: 'poStatus', label: 'PO Status', format: orNa },
     { key: 'status', label: 'Status' },
     { key: 'skuCode', label: 'SKU Details' },
     { key: 'available', label: 'Available Quantity' },
@@ -125,7 +129,7 @@ export const OrderToolbar = () => {
             // screen would tell you so — a booking's SKUs are a click inside
             // the row, and a search box that does not mention them reads as one
             // that does not look at them.
-            placeholder={seesCustomers ? "Search Booking No, PO No, SKU, Customer..." : "Search Booking No, PO No, SKU..."}
+            placeholder={seesCustomers ? "Search Booking No, PO No, SKU, Customer, Shop No..." : "Search Booking No, PO No, SKU, Shop No..."}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-10 pr-4 py-2 text-sm border border-slate-300 rounded-lg outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
@@ -227,6 +231,10 @@ export const OrderToolbar = () => {
                   {stage.label}
                 </option>
               ))}
+              {/* The two ways a booking ENDS, kept apart. They share a stored
+                  status, so these select on the server's PO status instead —
+                  see PO_STATUS_FILTERS in the store. */}
+              <option value="PO Expired">PO Expired</option>
               <option value="Cancelled">Cancelled</option>
             </select>
           </div>

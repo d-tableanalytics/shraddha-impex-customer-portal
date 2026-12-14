@@ -7,6 +7,12 @@
  * bookings. These pin that, the partial / any-case matching, that a real name
  * full of regex characters is matched literally, and that the fields the box
  * already searched (booking id, SKU, company, PO number) still do.
+ *
+ * Shop No. is searched BY BOTH ROUTES and the tests below pin both: the stamp
+ * on the booking's own rows, and — for rows that carry no stamp — the shop
+ * number on the customer's master record, which is what the column falls back
+ * to showing. Matching only the stamp would leave the desk unable to find rows
+ * whose Shop No. cell is plainly filled in.
  */
 
 import test, { before, after, beforeEach, describe, mock } from 'node:test';
@@ -137,6 +143,31 @@ describe('by customer name', () => {
     assert.equal(all.meta.generated, 1);
     assert.deepEqual((await search('nikita', 'pending')).ids, []);
     assert.deepEqual((await search('nikita', 'generated')).ids, [nikita]);
+  });
+});
+
+describe('by shop number', () => {
+  test('the stamp on the booking, whole or partial, in any case', async () => {
+    await Order.updateMany({ orderId: nikita }, { $set: { shopNumber: 'SHOP-77/B' } });
+    assert.deepEqual((await search('SHOP-77/B')).ids, [nikita]);
+    assert.deepEqual((await search('shop-77')).ids, [nikita]);
+    assert.deepEqual((await search('77/b')).ids, [nikita]);
+  });
+
+  test('the master record, for a booking that was never stamped', async () => {
+    // Exactly the case the fallback exists for: the booking rows carry no shop
+    // number, so the column shows the customer's registered one — and the
+    // search has to find the row the column is showing.
+    await User.updateOne({ customerName: 'Nikita Traders' }, { $set: { shopNumber: 'A-12' } });
+    const rows = await Order.find({ orderId: nikita }, 'shopNumber').lean();
+    assert.ok(rows.every((r) => !r.shopNumber), 'the booking should carry no stamp of its own');
+    assert.deepEqual((await search('A-12')).ids, [nikita]);
+    assert.deepEqual((await search('a-1')).ids, [nikita]);
+  });
+
+  test('an unmatched shop number returns nothing', async () => {
+    await Order.updateMany({ orderId: om }, { $set: { shopNumber: 'G-9' } });
+    assert.deepEqual((await search('G-99')).ids, []);
   });
 });
 

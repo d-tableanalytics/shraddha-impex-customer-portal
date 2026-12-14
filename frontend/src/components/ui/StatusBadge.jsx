@@ -24,8 +24,11 @@ export const StatusBadge = ({ status, className }) => {
       case "delivered":
       case "completed":
         return { label: "Delivered", variant: "success" };
+      // `danger`, not the neutral it was: a cancelled booking is kept and shown
+      // wherever a live one is, so the badge is the only thing telling the two
+      // apart — and a grey one does not do that at a glance.
       case "cancelled":
-        return { label: "Cancelled", variant: "neutral" };
+        return { label: "Cancelled", variant: "danger" };
       default:
         return { label: s || "Unknown", variant: "neutral" };
     }

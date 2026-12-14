@@ -26,6 +26,22 @@ export const salesApi = {
   },
 
   /**
+   * The picklist, DECIDED BY THE SERVER.
+   *
+   * It refuses a booking with no PO, one that has been cancelled, and one that
+   * expired at its seven-day deadline — so the drawer asks before it opens the
+   * preview rather than relying on its own disabled button. The three
+   * refusals answer 409 with the sentence to show; anything else is a real
+   * error and is rethrown.
+   *
+   * Read-only: asking writes nothing and moves no stock, so a retry is free.
+   */
+  getPicklist: async (orderId) => {
+    const res = await api.get(`/sales/bookings/${encodeURIComponent(orderId)}/picklist`);
+    return res.data.data;
+  },
+
+  /**
    * MSIL Supply Date for a booking: 'YYYY-MM-DD', or null to clear it. The
    * server re-checks the booking's waiting indents against the new date.
    */

@@ -6,7 +6,8 @@ import { bookingCc } from '../../utils/bookingRecipients.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { isPoGenerated, PO_DEADLINE_DAYS } from '../../utils/bookingLock.js';
 import { runInTransaction } from '../../utils/transaction.js';
-import { settleBooking, releasedAllocations, indentsReleased } from '../../utils/stockSettlement.js';
+import { settleBooking, releasedAllocations, indentsReleased, closeBookingIndent } from '../../utils/stockSettlement.js';
+import { standaloneReservationsByBooking } from '../sales/standaloneBookings.js';
 import { processAvailableIndents } from '../inventory/indentAvailability.service.js';
 import { recordExternalStatusChange } from './bookingStatus.service.js';
 import { bookingStatusOf } from '../../utils/bookingLifecycle.js';
@@ -30,6 +31,9 @@ import { bookingStatusOf } from '../../utils/bookingLifecycle.js';
 export { PO_DEADLINE_DAYS };
 
 const isReserved = (row) => (row.stockState ?? 'reserved') === 'reserved';
+
+/** Indent lines that are still outstanding — the same pair every reader uses. */
+const OPEN_INDENT_STATUSES = ['Pending', 'Partially Confirmed'];
 
 // The clock starts at the booking date, falling back to the row's creation time.
 const bookingDateOf = (row) => row.date || row.orderTimestamp || row.createdAt;
@@ -105,9 +109,115 @@ export const runPoSettlement = (opts = {}) => {
   return inFlight;
 };
 
+/**
+ * ── BOOKINGS MADE ENTIRELY OF AN INDENT ─────────────────────────────────────
+ *
+ * `runConfirmBooking` writes an `Order` row only for a line stock could cover,
+ * so a request stock could cover NONE of has no order rows at all: it exists
+ * purely as `Reservation` lines under its `PI-…` indent. The settlement loop
+ * above reads `orders`, so it has never seen one — and nothing else expires a
+ * confirmed booking. Those bookings sat on the desk past their deadline
+ * indefinitely, reading "PO Pending" with the countdown stuck on Overdue,
+ * holding a place in the Pending PO queue they could never leave.
+ *
+ * They expire on the same clock as every other booking. What differs is what
+ * expiry MEANS for them:
+ *
+ *   NO STOCK MOVES. An indent is a record of what stock did NOT cover; it
+ *   holds no units, so there is nothing to release and no ledger posting to
+ *   make. `closeBookingIndent` says exactly that, and is the same call the
+ *   order-backed path makes for the indent half of a mixed booking — this is
+ *   that call, for a booking that is nothing but its indent. No second stock
+ *   mechanism, and none needed.
+ *
+ *   THE LINES END 'Expired', not 'Cancelled', so a desk can tell a deadline
+ *   from a decision. A standalone booking's status IS its indent's status
+ *   (standaloneBookings.rowsFor), so this is also what puts "PO Expired" on
+ *   the row and takes the "Pending Indent" badge off it.
+ *
+ * IDEMPOTENT, like everything else here: `closeBookingIndent` matches only
+ * lines that are still open, so a second run closes nothing, returns an empty
+ * list, and the booking is neither re-announced nor re-logged.
+ *
+ * NO TRANSACTION, deliberately. There is no stock counter to keep in step with
+ * the status — the single conditional `updateMany` IS the whole change — so
+ * there is nothing for a transaction to make atomic. A conversion that lands
+ * first simply leaves nothing here to close.
+ */
+const expireStandaloneBookings = async ({ dryRun }) => {
+  const expired = [];
+  // The canonical "which booking ids have no order rows" query, shared with
+  // the desk — so the job expires exactly the bookings the desk lists as
+  // standalone, and cannot disagree with it about which those are.
+  const byBooking = await standaloneReservationsByBooking();
+
+  for (const [orderId, reservations] of byBooking) {
+    const open = reservations.filter((r) => OPEN_INDENT_STATUSES.includes(r.status));
+    if (!open.length) continue;
+
+    // The same clock the desk shows and `rowsFor` stamps as the booking date.
+    const bookedAt = open[0].confirmedAt || open[0].reservationDate || open[0].createdAt;
+    if (!bookedAt || daysSince(bookedAt) < PO_DEADLINE_DAYS) continue;
+
+    const units = open.reduce((n, r) => n + (r.quantity || 0), 0);
+    if (dryRun) {
+      expired.push({ orderId, units, lines: open.length });
+      continue;
+    }
+
+    const closed = await closeBookingIndent({
+      orderId,
+      reason: `No PO raised within ${PO_DEADLINE_DAYS} days`,
+      status: 'Expired',
+      at: new Date(),
+    });
+    // Empty means another run — or a conversion — got there first.
+    if (!closed.length) continue;
+
+    await logSystemEvent(
+      'Booking Auto-Cancelled (No PO)',
+      `Indent-only booking ${orderId} expired after ${PO_DEADLINE_DAYS} days without a PO. `
+      + `${closed.length} indent line(s) closed; no stock was held, so none was released.`,
+      {
+        orderId,
+        standaloneIndent: true,
+        units,
+        reason: `No PO raised within ${PO_DEADLINE_DAYS} days`,
+        // Said explicitly rather than left out: "no stock released" is the
+        // fact that separates this from an order-backed expiry, and a reader
+        // of the Activity Log must not be left to assume units came back.
+        stockReleased: 0,
+        indentsClosed: closed.map((i) => ({
+          skuCode: i.skuCode, indentNumber: i.indentNumber, quantity: i.quantity,
+        })),
+      },
+    );
+
+    const customerId = open[0].customerId;
+    if (customerId) {
+      notifyUser(customerId, {
+        title: 'Booking Auto-Cancelled',
+        message: `Booking ${orderId} was cancelled — no PO was raised within ${PO_DEADLINE_DAYS} days. `
+          + 'It was waiting for stock, so nothing had been reserved against it.',
+        type: 'order',
+      });
+    }
+    notifyAdmins({
+      title: 'Indent-only Booking Expired (No PO)',
+      message: `${orderId} expired after ${PO_DEADLINE_DAYS} days without a PO — `
+        + `${closed.length} pending indent line(s) closed. No stock was held.`,
+      type: 'order',
+    });
+
+    expired.push({ orderId, units, lines: closed.length });
+  }
+
+  return expired;
+};
+
 const settleOnce = async ({ dryRun = false } = {}) => {
   console.log(`[Job] Starting PO settlement checks${dryRun ? ' (DRY RUN)' : ''}...`);
-  const result = { consumed: [], cancelled: [], skipped: 0 };
+  const result = { consumed: [], cancelled: [], standaloneExpired: [], skipped: 0 };
 
   // SKUs whose availability this run moved, in either direction. A release
   // hands units back and may make somebody's indent fulfillable; a consume
@@ -195,6 +305,9 @@ const settleOnce = async ({ dryRun = false } = {}) => {
             action: 'release',
             // Its open indent expires with it: no PO means the order is off.
             closeIndent: `Booking ${orderId} expired: no PO raised within ${PO_DEADLINE_DAYS} days`,
+            // 'Expired', not 'Cancelled': the deadline closed this indent, not
+            // a person, and every screen that reads it draws that distinction.
+            closeIndentAs: 'Expired',
             session,
             precheck: (fresh) => {
               if (fresh.some(isPoGenerated)) return 'po-raised';
@@ -309,10 +422,16 @@ const settleOnce = async ({ dryRun = false } = {}) => {
       }
     }
 
+    // Bookings that never had an order row. Last, because they move no stock
+    // and so cannot change what the loop above had to judge.
+    result.standaloneExpired = await expireStandaloneBookings({ dryRun });
+
     console.log(
       `[Job] PO settlement complete${dryRun ? ' (DRY RUN)' : ''}: ` +
       `${result.consumed.length} booking(s) consumed, ` +
-      `${result.cancelled.length} auto-cancelled, ${result.skipped} still within the window.`,
+      `${result.cancelled.length} auto-cancelled, ` +
+      `${result.standaloneExpired.length} indent-only booking(s) expired, ` +
+      `${result.skipped} still within the window.`,
     );
     return result;
   } catch (error) {

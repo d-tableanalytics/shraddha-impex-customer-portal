@@ -9,7 +9,9 @@ import { nextSequence } from '../../models/Counter.js';
 import { io } from '../../server.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { allowedBrandModels, allBrandModels, canAccessBrand, brandFilter } from '../../utils/brandAccess.js';
-import { isBookingLocked, canOverrideLock } from '../../utils/bookingLock.js';
+import {
+  isBookingLocked, canOverrideLock, expiryState, EXPIRED_BOOKING_MESSAGE,
+} from '../../utils/bookingLock.js';
 import { hasPermission, PERMISSIONS, isSuperAdmin} from '../../middlewares/rbac.js';
 // Whose bookings a reader gets. Separate question from what they may DO — see utils/dataScope.js.
 import { seesAllRecords } from '../../utils/dataScope.js';
@@ -17,6 +19,7 @@ import { withBoxNoVisibility } from '../../utils/boxNoVisibility.js';
 import { withPricingVisibility } from '../../utils/pricingVisibility.js';
 import { attachBookingValues } from '../../utils/bookingIndentValue.js';
 import { attachBookingBifurcation } from '../../utils/bookingBifurcation.js';
+import { attachPoStatus } from '../../utils/poStatus.js';
 import { attachCustomerDetails } from '../../utils/customerContact.js';
 import { findProductBySku, consumeStock, releaseStock } from '../../utils/stockLedger.js';
 import { processAvailableIndents } from '../inventory/indentAvailability.service.js';
@@ -210,6 +213,23 @@ export const getOrders = async (req, res, next) => {
      * what stops the next field from being derived from a stripped one.
      */
     await attachBookingBifurcation(visible, orders);
+    /*
+     * THE BOOKING'S PO STATUS, derived server-side like the split above it.
+     *
+     * Booking History shows a PO Status column, and so does the Sales Desk.
+     * Deriving it in the browser from whatever fields each screen happened to
+     * have would give the two screens two answers for one booking — and the
+     * one fact that is hardest to re-derive, "a person cancelled this" versus
+     * "the deadline lapsed", is exactly the one this column exists to show.
+     * One helper, the same one shapeBooking uses. See utils/poStatus.js.
+     *
+     * From the UNREDACTED rows, like the split: redaction removes money and
+     * box numbers, neither of which this reads, but "derive from the source,
+     * stamp the copy" is the rule and keeping to it is what stops the next
+     * field being derived from a stripped one.
+     */
+    attachPoStatus(orders);
+    attachPoStatus(visible);
     res.status(200).json({
       success: true,
       // `orders` rather than `visible` as the source: eligibility is decided
@@ -658,7 +678,48 @@ export const updateOrderPO = async (req, res, next) => {
     }
 
     if (rows.every((r) => r.status === 'Cancelled')) {
-      return res.status(409).json({ success: false, message: 'This booking has been cancelled, so a PO can no longer be raised against it.' });
+      /**
+       * An EXPIRED booking gets the expiry sentence, not the cancellation one
+       * — the same distinction `raisePo` makes, for the same reason: a desk
+       * cancellation might be undone, while an expiry means the units are
+       * back in the pool and the only way forward is a fresh booking.
+       */
+      const state = expiryState(rows);
+      return res.status(409).json({
+        success: false,
+        message: state.expired
+          ? EXPIRED_BOOKING_MESSAGE
+          : 'This booking has been cancelled, so a PO can no longer be raised against it.',
+        expired: state.expired,
+      });
+    }
+
+    /**
+     * ── THE SEVEN-DAY DEADLINE, ON THIS ROUTE TOO ──────────────────────────
+     *
+     * This is the SECOND way a PO is raised, and until now it was the
+     * unguarded one. `raisePo` on the sales desk refuses a booking past its
+     * deadline both at the entry guard and on its in-transaction re-read;
+     * this route checked neither, so a booking eight days old — still 'PO
+     * Received' because the hourly settlement run had not reached it — could
+     * be committed here, consuming units the job was about to release. The
+     * deadline then existed on one route and not the other, which is the same
+     * as not existing: the rule has to hold wherever a PO can be raised.
+     *
+     * Answered rather than thrown, matching `raisePo`, so the `expired` flag
+     * survives to the client instead of being flattened by the error handler.
+     *
+     * Not overridable — see assertNotExpired() for why no permission makes
+     * re-committing released stock safe.
+     */
+    const deadline = expiryState(rows);
+    if (deadline.expired) {
+      return res.status(409).json({
+        success: false,
+        message: EXPIRED_BOOKING_MESSAGE,
+        expired: true,
+        expiry: deadline,
+      });
     }
 
     // Same as the sales-desk route: stamp the PO and consume the reserved units
@@ -668,7 +729,16 @@ export const updateOrderPO = async (req, res, next) => {
     const stamped = await runInTransaction(async (session) => {
       const opts = session ? { session } : {};
       const fresh = await Order.find({ orderId: orderNumber }, null, opts).lean();
-      if (fresh.every((r) => r.status === 'Cancelled')) return { blocked: 'cancelled' };
+      if (fresh.every((r) => r.status === 'Cancelled')) {
+        return { blocked: expiryState(fresh).expired ? 'expired' : 'cancelled' };
+      }
+      /**
+       * RE-CHECKED ON THE RE-READ, because the settlement job may have expired
+       * this booking between the guard above and this transaction. The job's
+       * own precheck is the mirror image, so whichever commits first wins and
+       * the loser sees the result rather than acting on a stale read.
+       */
+      if (expiryState(fresh).expired) return { blocked: 'expired' };
       await Order.updateMany(
         { orderId: orderNumber },
         { $set: { poNumber, poGeneratedAt: now, poGeneratedBy: req.user._id } },
@@ -724,7 +794,13 @@ export const updateOrderPO = async (req, res, next) => {
       });
     }, { label: 'updateOrderPO' });
     if (stamped.blocked) {
-      return res.status(409).json({ success: false, message: 'This booking has been cancelled, so a PO can no longer be raised against it.' });
+      return res.status(409).json({
+        success: false,
+        message: stamped.blocked === 'expired'
+          ? EXPIRED_BOOKING_MESSAGE
+          : 'This booking has been cancelled, so a PO can no longer be raised against it.',
+        expired: stamped.blocked === 'expired',
+      });
     }
 
     const indentNumber = orderNumber.replace(/^SO-|^BO-/, 'PI-');

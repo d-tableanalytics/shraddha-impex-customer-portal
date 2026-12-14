@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { ordersApi } from "../services/orders";
 import { reservationsApi } from "../services/reservations";
 import { groupMatches } from "../utils/historySearch";
+import { shopNumberOf } from "../utils/bookingParty";
 import { registerSessionReset } from "./sessionReset";
 import { invalidateBookingData, registerStaleMarker } from "./invalidation";
 
@@ -21,6 +22,12 @@ let ordersRequest = null;
  * downloading every booking again.
  */
 export const ORDERS_FRESH_MS = 30_000;
+
+/**
+ * Status-filter values that select on the booking's PO STATUS, not on the
+ * stored lifecycle status. See the note in applyFilters.
+ */
+export const PO_STATUS_FILTERS = ["Cancelled", "PO Expired"];
 
 const computeMetrics = (orders) => {
   const now = new Date();
@@ -109,7 +116,14 @@ export const useOrderHistoryStore = create((set, get) => ({
         refreshing: false,
         ordersFetchedAt: Date.now(),
       }));
-      get().applyFilters();
+      /*
+       * KEEP THE READER'S PAGE. A refresh — and the fetch a RETURN from the
+       * full-page booking view triggers — is not a new query, so it must not
+       * tip somebody looking at page 4 of their own search back to page 1.
+       * A filter or sort change still resets, because the rows underneath
+       * have changed and the old page number means nothing against them.
+       */
+      get().applyFilters({ resetPage: false });
     } catch (err) {
       if (seq !== ordersSeq) return;
       set({ error: err.message || "Failed to fetch orders", loading: false, refreshing: false });
@@ -127,7 +141,12 @@ export const useOrderHistoryStore = create((set, get) => ({
     }
   },
 
-  applyFilters: () => {
+  /**
+   * @param {object}  [opts]
+   * @param {boolean} [opts.resetPage]  Go back to page 1. True for every user
+   *        action that changes the query; false for a reload of the same one.
+   */
+  applyFilters: ({ resetPage = true } = {}) => {
     const { allOrders, filters, searchQuery, sortBy, sortOrder } = get();
 
     let result = [...allOrders];
@@ -141,7 +160,13 @@ export const useOrderHistoryStore = create((set, get) => ({
         // customerName as well as customer: an admin looking for a person
         // types their name, and the two fields differ whenever the master
         // record carries a Customer Name.
-        [o.poNumber, o.orderNumber, o.customer, o.customerName, o.customerCompany],
+        //
+        // The shop number is matched through shopNumberOf — the SAME resolver
+        // the column renders — so the search can never return a different
+        // answer from the one on screen. Matching `o.shopNumber` alone would
+        // miss every booking that shows a shop number off the master record
+        // because its own rows were stamped before the customer had one.
+        [o.poNumber, o.orderNumber, o.customer, o.customerName, o.customerCompany, shopNumberOf(o)],
         // Both shapes are offered: `lineItems` is the per-SKU detail the
         // grouping builds, `items` is the mapped view. A booking always has the
         // first; the second is belt and braces for a row built elsewhere.
@@ -150,8 +175,22 @@ export const useOrderHistoryStore = create((set, get) => ({
       ));
     }
 
+    /*
+     * STATUS, AS THE PO STATUS COLUMN SHOWS IT.
+     *
+     * 'Cancelled' and 'PO Expired' are matched against `poStatus` — the
+     * server's own word — rather than against the stored status, because the
+     * two SHARE that stored status: a booking the seven-day job closed is
+     * stored 'Cancelled' exactly like one somebody called off. Filtering on
+     * the stored value therefore selected both under one label, which is the
+     * very distinction the column exists to make.
+     *
+     * Every other value is a lifecycle stage and is matched as before.
+     */
     if (filters.status !== "all") {
-      result = result.filter((o) => o.status === filters.status);
+      result = PO_STATUS_FILTERS.includes(filters.status)
+        ? result.filter((o) => o.poStatus === filters.status)
+        : result.filter((o) => o.status === filters.status);
     }
     if (filters.customer !== "all") {
       result = result.filter((o) => o.customer === filters.customer);
@@ -193,7 +232,7 @@ export const useOrderHistoryStore = create((set, get) => ({
       return sortOrder === "asc" ? cmp : -cmp;
     });
 
-    set({ orders: result, page: 1 });
+    set(resetPage ? { orders: result, page: 1 } : { orders: result });
   },
 
   // The input updates immediately; the filter runs once typing pauses. Every
