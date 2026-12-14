@@ -401,7 +401,7 @@ export const OrderDrawer = () => {
           animate={{ x: 0 }}
           exit={{ x: "100%" }}
           transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          className="relative w-full max-w-4xl bg-slate-50 h-full shadow-2xl flex flex-col z-10 overflow-hidden"
+          className="relative w-full h-full bg-slate-50 flex flex-col z-10 overflow-hidden"
         >
           {/* Header. Two tiers: the booking's identity and its actions on the
               first row, its state on the second. Everything used to share one

@@ -386,6 +386,7 @@ export const BookingHistoryDrawer = () => {
       isOpen={Boolean(orderId)}
       onClose={closeHistory}
       maxWidth="max-w-4xl"
+      fullPage
       title={
         <span className="flex items-center gap-2">
           <History size={16} className="text-primary-600" aria-hidden="true" />

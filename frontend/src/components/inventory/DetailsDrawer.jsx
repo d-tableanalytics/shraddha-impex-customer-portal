@@ -179,7 +179,7 @@ export const DetailsDrawer = ({
   const moq = currentItem.moq || 1;
 
   return (
-    <Drawer isOpen={isOpen} onClose={onClose} title="Inventory Details" maxWidth="max-w-xl">
+    <Drawer isOpen={isOpen} onClose={onClose} title="Inventory Details" maxWidth="max-w-xl" fullPage>
       <div className="space-y-6 pb-6">
         {/* Header Hero Card */}
         <div className="bg-gradient-to-br from-slate-900 via-primary-950 to-primary-900 rounded-xl p-5 text-white shadow-md relative overflow-hidden border border-primary-800/40">

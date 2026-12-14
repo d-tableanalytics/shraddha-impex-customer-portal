@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-export const Drawer = ({ isOpen, onClose, title, children, maxWidth = "max-w-md" }) => {
+// `fullPage`: the panel covers the whole screen instead of sliding in as a
+// side panel. Used for record views (bookings, history, inventory details).
+export const Drawer = ({ isOpen, onClose, title, children, maxWidth = "max-w-md", fullPage = false }) => {
   useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = "hidden";
@@ -32,7 +34,9 @@ export const Drawer = ({ isOpen, onClose, title, children, maxWidth = "max-w-md"
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", damping: 25, stiffness: 200 }}
-            className={`relative w-full ${maxWidth} h-full bg-white shadow-enterprise-lg border-l border-slate-200 flex flex-col`}
+            className={fullPage
+              ? "relative w-full h-full bg-white flex flex-col"
+              : `relative w-full ${maxWidth} h-full bg-white shadow-enterprise-lg border-l border-slate-200 flex flex-col`}
           >
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
               <h3 className="text-base font-semibold text-slate-900">
