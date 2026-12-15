@@ -31,6 +31,9 @@ const SCOPES = [
   // back to the pool, so they are not work the desk can action - which is why
   // they have left Pending PO rather than sitting in it unactionable.
   { key: "expired", label: "Expired Bookings", countKey: "expired" },
+  // MSIL bookings whose customer asked to see the picklist after the Supply
+  // Date, with at least one SKU still waiting for a decision.
+  { key: "picklist-requests", label: "Picklist Requests", countKey: "picklistRequests" },
 ];
 
 /**
@@ -299,7 +302,7 @@ export const SalesDesk = () => {
             busyLabel="Refreshing bookings"
           />
 
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
             {SCOPES.map((s) => {
               const active = scope === s.key;
               const count = meta[s.countKey] ?? 0;
@@ -460,6 +463,15 @@ export const SalesDesk = () => {
                         title="Stock arrived after the MSIL Supply Date or the 7-day window. Open the booking to Convert or Cancel."
                       >
                         {b.awaitingDecision} indent line{b.awaitingDecision === 1 ? "" : "s"} need a decision
+                      </span>
+                    )}
+                    {/* MSIL picklist access the customer asked for after the Supply Date. */}
+                    {b.picklistRequests > 0 && (
+                      <span
+                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-primary-50 text-primary-700 border-primary-200 whitespace-nowrap"
+                        title="The customer asked to see the picklist after the Supply Date. Open the booking to approve or reject each SKU."
+                      >
+                        {b.picklistRequests} picklist request{b.picklistRequests === 1 ? "" : "s"}
                       </span>
                     )}
                   </td>

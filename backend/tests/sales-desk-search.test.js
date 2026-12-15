@@ -118,8 +118,9 @@ describe('by customer name', () => {
     // unmatched search has none of either. Pinned EXACTLY rather than with a
     // subset match: the point of this test is that a search matching nothing
     // reports nothing on every tab, so a new counter appearing here unnoticed
-    // and non-zero is precisely what it exists to catch.
-    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, standaloneIndents: 0 });
+    // and non-zero is precisely what it exists to catch. `picklistRequests`
+    // joined with the MSIL picklist access tab (utils/picklistAccess.js).
+    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, standaloneIndents: 0, picklistRequests: 0 });
   });
 
   test('regex characters are matched literally', async () => {

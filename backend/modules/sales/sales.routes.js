@@ -5,6 +5,7 @@ import {
   getBookingPricing, setBookingPricing, setBookingManualPricing,
   setBookingSupplyDate, convertHeldIndent, cancelHeldIndent,
   updateBookingIndentLine, deleteBookingIndentLine,
+  getPicklistRequests, decidePicklistRequestLine,
 } from './sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
@@ -89,6 +90,18 @@ router.put(
 const MAY_DECIDE_INDENT = [authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), authorize(PERMISSIONS.ASSIGN_INDENT_STOCK)];
 router.post('/indents/:id/convert', ...MAY_DECIDE_INDENT, convertHeldIndent);
 router.post('/indents/:id/cancel', ...MAY_DECIDE_INDENT, cancelHeldIndent);
+
+/**
+ * MSIL picklist access requests (utils/picklistAccess.js). Reading them is the
+ * desk's view key; deciding one is the same authority as saving the Supply Date
+ * that closed the picklist in the first place.
+ */
+router.get('/bookings/:orderId/picklist-requests', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getPicklistRequests);
+router.post(
+  '/picklist-requests/:requestId/lines/:skuCode/decision',
+  authorize(PERMISSIONS.EDIT_BOOKING_PRE_PO, PERMISSIONS.OVERRIDE_PO_LOCK),
+  decidePicklistRequestLine,
+);
 
 /**
  * Rearrange the SKU lines to match the customer's actual PO.
