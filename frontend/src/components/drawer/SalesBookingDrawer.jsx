@@ -1494,7 +1494,11 @@ export const SalesBookingDrawer = () => {
                   A booking of a hundred SKUs therefore makes a long page, which
                   is fine: the column headers pin to the top of the panel while
                   it scrolls, and the footer actions are outside the scroller
-                  and stay put. */}
+                  and stay put.
+
+                  `-top-6`, not `top-0`: the scroller has p-6, and sticky
+                  respects that padding, so top-0 pinned the header 24px below
+                  the panel edge with the rows showing through the gap above it. */}
               <div>
                 <table className="w-full text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
@@ -1506,7 +1510,7 @@ export const SalesBookingDrawer = () => {
                       {/* The reorder handle column. Narrow and first, so the
                           arrows sit where the eye starts a row. */}
                       {mayReorder && (
-                        <th className="px-2 py-3 w-[44px] sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
+                        <th className="px-2 py-3 w-[44px] sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
                           <span className="sr-only">Reorder</span>
                         </th>
                       )}
@@ -1568,14 +1572,14 @@ export const SalesBookingDrawer = () => {
                           */}
                       <th
                         style={{ minWidth: skuColumnMinWidth }}
-                        className="px-3 py-3 w-[30%] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]"
+                        className="px-3 py-3 w-[30%] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]"
                       >
                         SKU / Product
                       </th>
-                      <th className="px-3 py-3 w-[20%] min-w-[124px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">MSIL Code</th>
-                      {showBoxNo && <th className="px-3 py-3 w-[88px] min-w-[88px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Box No</th>}
-                      <th className="px-3 py-3 text-center w-[84px] min-w-[84px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Quantity</th>
-                      <th className="px-3 py-3 min-w-[112px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Dispatch Date</th>
+                      <th className="px-3 py-3 w-[20%] min-w-[124px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">MSIL Code</th>
+                      {showBoxNo && <th className="px-3 py-3 w-[88px] min-w-[88px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Box No</th>}
+                      <th className="px-3 py-3 text-center w-[84px] min-w-[84px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Quantity</th>
+                      <th className="px-3 py-3 min-w-[112px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Dispatch Date</th>
                       {/* Money sits after quantity, which is the order the eye
                           multiplies in and the order a paper PO prints. Gated on
                           view_pricing exactly like the section below: the server
@@ -1583,11 +1587,11 @@ export const SalesBookingDrawer = () => {
                           rendering the column would show a row of dashes that
                           look like unrated lines. */}
                       {mayPrice && (
-                        <th className="px-3 py-3 text-right w-[124px] min-w-[124px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
+                        <th className="px-3 py-3 text-right w-[124px] min-w-[124px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">
                           Price
                         </th>
                       )}
-                      {editable && <th className="px-3 py-3 text-center w-[68px] min-w-[68px] whitespace-nowrap sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Remove</th>}
+                      {editable && <th className="px-3 py-3 text-center w-[68px] min-w-[68px] whitespace-nowrap sticky -top-6 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_rgb(226_232_240)]">Remove</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
