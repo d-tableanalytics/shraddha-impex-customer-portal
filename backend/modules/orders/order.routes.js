@@ -12,6 +12,8 @@ import {
   getBookingQuantityHistory,
   scheduleBooking,
   updateAllocationBatchStatus,
+  getPicklistAccess,
+  requestPicklistAccess,
 } from './order.controller.js';
 import { updateBookingItems } from '../sales/sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
@@ -62,6 +64,12 @@ router.get('/booking/:orderId/timeline', protect, canReadOrders, getBookingStatu
 // Who changed the quantities, when, and to what. Same ownership rule as the
 // timeline above — the handler applies it.
 router.get('/booking/:orderId/quantity-history', protect, canReadOrders, getBookingQuantityHistory);
+
+// MSIL picklist access after the Supply Date (utils/picklistAccess.js). The
+// customer's own booking only - the handlers apply the timeline's ownership
+// rule. Staff get `applies: false` and are never restricted.
+router.get('/booking/:orderId/picklist-access', protect, canReadOrders, getPicklistAccess);
+router.post('/booking/:orderId/picklist-access/request', protect, canReadOrders, requestPicklistAccess);
 
 /*
  * Set the expected availability date on a booking's SKU lines, and email the

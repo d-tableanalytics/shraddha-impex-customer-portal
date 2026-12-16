@@ -29,6 +29,7 @@ import { IndentsSection } from "./IndentsSection";
 import { BookingStatusControl, reportStatusChange } from "./BookingStatusControl";
 import { Modal } from "../ui/Modal";
 import { MsilSupplyDateBar, HeldIndentStatus, isMsilBooking } from "./MsilSupply";
+import { PicklistRequestsSection } from "./PicklistAccess";
 import { stageLabel, normalizeStatus } from "../../constants/bookingLifecycle";
 import { formatRupees, withGstParts, GST_LABEL, MANUAL_PRICE_TYPE, asPrice } from "../../constants/pricing";
 import { formatDisplayDate } from "../../utils/dateValue";
@@ -922,6 +923,18 @@ export const SalesBookingDrawer = () => {
                   Refresh booking
                 </ERPButton>
               </div>
+            )}
+
+            {/* The MSIL customer's requests to see the picklist after the
+                Supply Date, with their remark. Decided per SKU, by whoever
+                may set that date. Renders nothing until they have asked. */}
+            {isMsilBooking(selected) && (
+              <PicklistRequestsSection
+                orderId={selected.orderId}
+                supplyDate={selected.msilSupplyDate}
+                canDecide={maySetSupplyDate}
+                onChanged={() => fetchBookings?.()}
+              />
             )}
 
             {!locked && selected.poDueAt && (

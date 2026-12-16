@@ -406,5 +406,18 @@ export const ordersApi = {
   cancel: async (orderNumber, reason) => {
     const response = await api.post(`/orders/${orderNumber}/cancel`, { reason });
     return response.data;
+  },
+
+  // MSIL picklist access after the Supply Date. `{ applies: false }` for staff,
+  // non-MSIL bookings and bookings with no Supply Date.
+  getPicklistAccess: async (orderNumber) => {
+    const response = await api.get(`/orders/booking/${encodeURIComponent(orderNumber)}/picklist-access`);
+    return response.data.data;
+  },
+
+  // Ask the desk for every SKU not already pending or approved.
+  requestPicklistAccess: async (orderNumber, note) => {
+    const response = await api.post(`/orders/booking/${encodeURIComponent(orderNumber)}/picklist-access/request`, { note });
+    return response.data.data;
   }
 };

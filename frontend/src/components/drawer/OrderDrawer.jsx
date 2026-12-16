@@ -85,6 +85,10 @@ import toast from "react-hot-toast";
 import { PicklistPreview } from "../pricing/PicklistPreview";
 import { picklistFromCustomerOrder, allocationPicklistFromCustomerOrder } from "../../utils/picklistDocument";
 import { AllocationsSection } from "./AllocationsSection";
+import {
+  usePicklistAccess, isPicklistLocked, orderWithSkus, batchWithSkus, PicklistAccessModal,
+  skusOfOrder, skusOfBatch,
+} from "./PicklistAccess";
 import { stageLabel, AMENDABLE_STATUSES } from "../../constants/bookingLifecycle";
 import { formatDisplayDate } from "../../utils/dateValue";
 
@@ -220,6 +224,19 @@ export const OrderDrawer = () => {
   });
   const isStaff = hasPermission(user, PERMISSIONS.VIEW_ALL_BOOKINGS);
 
+  /*
+   * MSIL picklist access (backend/utils/picklistAccess.js). After the booking's
+   * Supply Date the customer sees only the SKUs an admin approved; asking is
+   * the popup. Staff are never restricted, so it is not even fetched for them,
+   * and every other booking answers `applies: false` and is untouched.
+   */
+  const { access: picklistAccess, setAccess: setPicklistAccess, refresh: refreshPicklistAccess } =
+    usePicklistAccess(selectedOrder?.orderNumber, { enabled: Boolean(selectedOrder) && !isStaff });
+  const picklistLocked = isPicklistLocked(picklistAccess);
+  const approvedSkus = picklistAccess?.approvedSkus || [];
+  // What the popup's "View picklist" opens: the PO preview or one allocation.
+  const [accessPrompt, setAccessPrompt] = useState(null);
+
   // Only this booking's history — the store holds one booking's at a time and
   // a stale one would put the wrong badge on the wrong order.
   const qtyHistory =
@@ -274,6 +291,29 @@ export const OrderDrawer = () => {
   const timeline = timelines[selectedOrder?.orderNumber] || [];
 
   if (!selectedOrder) return null;
+
+  // Open a picklist (the PO preview, or one allocation's), through the MSIL
+  // access check when the Supply Date has passed: straight to the document if
+  // every SKU on it is approved, otherwise the request popup.
+  const showPicklistFor = (target, approved = approvedSkus, locked = picklistLocked) => {
+    if (target.kind === "po") { setShowPicklist(true); return; }
+    setAllocationDoc(allocationPicklistFromCustomerOrder(
+      selectedOrder, locked ? batchWithSkus(target.batch, approved) : target.batch,
+    ));
+  };
+  const openPicklist = async (target) => {
+    if (!picklistAccess?.applies) { showPicklistFor(target); return; }
+    // Re-read: the Supply Date or an approval may have run out since the drawer opened.
+    const latest = (await refreshPicklistAccess()) || picklistAccess;
+    if (!isPicklistLocked(latest)) { showPicklistFor(target, [], false); return; }
+    const onPaper = target.kind === "po" ? skusOfOrder(selectedOrder) : skusOfBatch(target.batch);
+    const approved = latest.approvedSkus || [];
+    if (onPaper.length && onPaper.every((sku) => approved.includes(sku))) {
+      showPicklistFor(target, approved, true);
+      return;
+    }
+    setAccessPrompt(target);
+  };
 
   const handleSaveQuantities = async () => {
     const invalid = lineItems.find((item) => !Number.isInteger(qtyOf(item)) || qtyOf(item) < 1);
@@ -433,7 +473,7 @@ export const OrderDrawer = () => {
                     variant="outline"
                     size="sm"
                     className="hidden sm:flex"
-                    onClick={() => setShowPicklist(true)}
+                    onClick={() => openPicklist({ kind: "po" })}
                   >
                     <Receipt size={16} className="mr-2" /> PO Preview
                   </ERPButton>
@@ -906,7 +946,7 @@ export const OrderDrawer = () => {
                   lines={(selectedOrder.lineItems || []).map((l) => ({ ...l, lineId: l.id }))}
                   // Allocation stages are moved on the Sales Desk; here they are only shown.
                   onViewPicklist={picklistFromCustomerOrder(selectedOrder)
-                    ? (batch) => setAllocationDoc(allocationPicklistFromCustomerOrder(selectedOrder, batch))
+                    ? (batch) => openPicklist({ kind: "batch", batch })
                     : undefined}
                 />
 
@@ -1221,9 +1261,29 @@ export const OrderDrawer = () => {
           />
         )}
 
+        {/* After an MSIL booking's Supply Date: ask the desk for access. */}
+        <PicklistAccessModal
+          isOpen={Boolean(accessPrompt)}
+          onClose={() => setAccessPrompt(null)}
+          orderNumber={selectedOrder.orderNumber}
+          access={picklistAccess}
+          onAccessChange={setPicklistAccess}
+          viewableCount={accessPrompt
+            ? (accessPrompt.kind === "po" ? skusOfOrder(selectedOrder) : skusOfBatch(accessPrompt.batch))
+              .filter((sku) => approvedSkus.includes(sku)).length
+            : 0}
+          onViewApproved={() => {
+            const target = accessPrompt;
+            setAccessPrompt(null);
+            showPicklistFor(target);
+          }}
+        />
+
         {showPicklist && (
           <PicklistPreview
-            doc={picklistFromCustomerOrder(selectedOrder)}
+            doc={picklistFromCustomerOrder(
+              picklistLocked ? orderWithSkus(selectedOrder, approvedSkus) : selectedOrder,
+            )}
             onClose={() => setShowPicklist(false)}
             onDownload={async (docModel) => {
               const { downloadPicklistPdf } = await import("../../utils/picklistPdf");

@@ -45,6 +45,7 @@ import {
 import { reorderLines, updateDetails } from './bookingEdit.service.js';
 import { FieldValidationError } from '../../utils/bookingFields.js';
 import { setSupplyDate, convertIndent, cancelIndent } from './msilSupply.service.js';
+import { requestsForBooking, decideLine, pendingByOrder } from './picklistAccess.service.js';
 import { getBookingHistory as readBookingHistory } from './bookingHistory.service.js';
 
 /**
@@ -476,6 +477,7 @@ export const getBookings = async (req, res, next) => {
         const groups = [...byBooking.values()];
         const indents = await openIndentsByOrder(groups.map((g) => g[0]?.orderId));
         const held = await awaitingDecisionByOrder(groups.map((g) => g[0]?.orderId));
+        const picklistPending = await pendingByOrder(groups.map((g) => g[0]?.orderId));
         // Sequential rather than Promise.all: valueBooking only queries for a
         // booking that has an indent SKU its own rows cannot rate, so most
         // iterations touch no database at all.
@@ -491,6 +493,8 @@ export const getBookings = async (req, res, next) => {
             }),
             // MSIL indent lines waiting for Convert / Cancel (utils/msilSupply.js).
             awaitingDecision: held.get(String(b[0]?.orderId)) || 0,
+            // MSIL SKUs whose picklist access request waits for the desk.
+            picklistRequests: picklistPending.get(String(b[0]?.orderId)) || 0,
           });
         }
         return shaped;
@@ -545,12 +549,15 @@ export const getBookings = async (req, res, next) => {
       // because "requests we cannot fulfil yet" is a thing the desk works
       // through, and it is invisible in the other two.
       standaloneIndents: standalone.length,
+      // Bookings with an MSIL picklist access request waiting for a decision.
+      picklistRequests: everything.filter((b) => b.picklistRequests > 0).length,
     };
 
     let bookings = everything;
     if (scope === 'pending') bookings = everything.filter((b) => !b.locked && !isExpired(b));
     else if (scope === 'generated') bookings = everything.filter((b) => b.locked);
     else if (scope === 'expired') bookings = everything.filter(isExpired);
+    else if (scope === 'picklist-requests') bookings = everything.filter((b) => b.picklistRequests > 0);
 
     // Newest first; grouping above loses the sort order of the flat rows.
     bookings.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -2021,6 +2028,35 @@ export const cancelHeldIndent = async (req, res, next) => {
   try {
     const data = await cancelIndent({ id: req.params.id, reason: req.body?.reason, actor: req.user, req });
     res.status(200).json({ success: true, message: 'Indent cancelled.', data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ─── MSIL picklist access requests (rule: utils/picklistAccess.js) ───────────
+
+export const getPicklistRequests = async (req, res, next) => {
+  try {
+    const data = await requestsForBooking(req.params.orderId);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Approve one SKU until a day (`accessUntil`, YYYY-MM-DD), or reject it. */
+export const decidePicklistRequestLine = async (req, res, next) => {
+  try {
+    const data = await decideLine({
+      requestId: req.params.requestId,
+      skuCode: req.params.skuCode,
+      decision: req.body?.decision,
+      accessUntil: req.body?.accessUntil,
+      reason: req.body?.reason,
+      actor: req.user,
+      req,
+    });
+    res.status(200).json({ success: true, data });
   } catch (error) {
     next(error);
   }

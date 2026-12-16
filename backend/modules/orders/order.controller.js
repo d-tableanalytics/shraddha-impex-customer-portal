@@ -38,6 +38,7 @@ import User from '../../models/User.js';
 import { QTY_EDIT_ACTIONS } from '../sales/sales.controller.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
 import { stampCurrentMsil, currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
+import { accessForBooking, requestAccess } from '../sales/picklistAccess.service.js';
 
 // Pass `user` to restrict the lookup to that user's permitted brands, so a
 // product they cannot access resolves to null instead of being orderable by id.
@@ -1165,6 +1166,57 @@ export const scheduleBooking = async (req, res, next) => {
       },
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+/*
+ * MSIL PICKLIST ACCESS (rule: utils/picklistAccess.js).
+ *
+ * After an MSIL booking's Supply Date the customer sees only the SKUs an admin
+ * approved, until the day the admin chose. These two endpoints are the
+ * customer's side; the desk decides on /sales.
+ *
+ * Staff are not restricted: for anyone who sees every booking the answer is
+ * `applies: false`, so Booking History behaves for them exactly as before.
+ * For a customer the ownership rule is the timeline's, with the same 404.
+ */
+const ownsBooking = async (req, orderId) => {
+  const first = await Order.findOne({ orderId }, 'user brand').lean();
+  if (!first) return false;
+  return String(first.user) === String(req.user._id) && canAccessBrand(req.user, first.brand);
+};
+
+export const getPicklistAccess = async (req, res, next) => {
+  try {
+    const { orderId } = req.params;
+    if (seesAllRecords(req.user)) {
+      return res.status(200).json({ success: true, data: { applies: false } });
+    }
+    if (!(await ownsBooking(req, orderId))) {
+      return res.status(404).json({ success: false, message: 'Booking not found.' });
+    }
+    const found = await accessForBooking(orderId);
+    if (!found) return res.status(404).json({ success: false, message: 'Booking not found.' });
+    res.status(200).json({ success: true, data: found.access });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const requestPicklistAccess = async (req, res, next) => {
+  try {
+    const { orderId } = req.params;
+    if (seesAllRecords(req.user) || !(await ownsBooking(req, orderId))) {
+      return res.status(404).json({ success: false, message: 'Booking not found.' });
+    }
+    await requestAccess({ orderId, note: req.body?.note, actor: req.user, req });
+    const found = await accessForBooking(orderId);
+    res.status(201).json({ success: true, data: found?.access ?? { applies: false } });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
+    }
     next(error);
   }
 };

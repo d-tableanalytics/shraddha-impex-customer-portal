@@ -34,6 +34,24 @@ export const salesApi = {
     return res.data.data;
   },
 
+  /** MSIL picklist access requests for a booking, newest first. */
+  getPicklistRequests: async (orderId) => {
+    const res = await api.get(`/sales/bookings/${encodeURIComponent(orderId)}/picklist-requests`);
+    return res.data.data || [];
+  },
+
+  /**
+   * Decide one SKU of a picklist access request:
+   * `{ decision: 'approve', accessUntil: 'YYYY-MM-DD' }` or `{ decision: 'reject', reason }`.
+   */
+  decidePicklistLine: async (requestId, skuCode, body) => {
+    const res = await api.post(
+      `/sales/picklist-requests/${encodeURIComponent(requestId)}/lines/${encodeURIComponent(skuCode)}/decision`,
+      body,
+    );
+    return res.data.data;
+  },
+
   /** Convert an MSIL indent the supply check held back. */
   convertHeldIndent: async (reservationId) =>
     (await api.post(`/sales/indents/${encodeURIComponent(reservationId)}/convert`)).data,
