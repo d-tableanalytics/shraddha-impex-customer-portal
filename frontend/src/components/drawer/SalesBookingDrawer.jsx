@@ -526,22 +526,27 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
     }
     : null;
   /**
-   * Create Partial Dispatch — in the Original Booking table's header. Offered
-   * once the PO is raised (stock left inventory then; a partial picklist is
-   * carved from what that settled), to whoever holds the partial-picklist
-   * key. Before the PO, the reason instead. The server enforces all of it.
+   * "+ Create Partial Dispatch" — in the Partial Dispatches table's header, for
+   * whoever holds the partial-picklist key. Always shown there; enabled once
+   * the PO is raised (stock left inventory then; a partial picklist is carved
+   * from what that settled), disabled with the reason before it. Booking never
+   * creates a picklist by itself — every one starts from this button. The
+   * server enforces all of it.
    */
-  const partialDispatchAction = partialDispatch && selected.poStatus !== "Cancelled" && bookingStage !== "Cancelled"
-    ? (!locked ? (
-      <span className="text-[11px] text-slate-400">Available once the PO is raised</span>
-    ) : mayGeneratePartialPicklist ? (
-      <TataPartialPicklistButton
-        booking={selected}
-        indentBySku={indentBySku}
-        disabled={dirty}
-        onGenerate={(payload) => generatePartialPicklist(selected.orderId, payload)}
-      />
-    ) : null)
+  const partialDispatchAction = partialDispatch && mayGeneratePartialPicklist
+    && selected.poStatus !== "Cancelled" && bookingStage !== "Cancelled"
+    ? (
+      <span className="inline-flex items-center gap-2">
+        {!locked && <span className="text-[11px] text-slate-400">Available once the PO is raised</span>}
+        <TataPartialPicklistButton
+          booking={selected}
+          indentBySku={indentBySku}
+          disabled={dirty}
+          blockedReason={!locked ? "Available once the PO is raised" : null}
+          onGenerate={(payload) => generatePartialPicklist(selected.orderId, payload)}
+        />
+      </span>
+    )
     : null;
 
   /**
@@ -1011,8 +1016,8 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               live picklist): the full quantity is already reserved and is
               carved into partial dispatches, each on its own date. This strip
               is the whole booking's position at a glance; the work itself —
-              Create Partial Dispatch, each dispatch's status and picklist — is
-              in the Original Booking and Partial Dispatches tables below. */}
+              + Create Partial Dispatch, each dispatch's status and picklist —
+              is in the Partial Dispatches table below. */}
           {partialDispatch && selected.poStatus !== "Cancelled" && (
             <div
               className="px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0"
@@ -2277,9 +2282,9 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
 
             {/* Stock that arrived later against this booking's indent, and —
                 on a partial-dispatch booking — its two tables: the Original
-                Booking (with Create Partial Dispatch) and the Partial
-                Dispatches carved from its reservation, each with its own
-                status and pick list. Both shown from the start, so the desk
+                Booking and the Partial Dispatches carved from its reservation
+                (with + Create Partial Dispatch), each with its own status and
+                pick list. Both shown from the start, so the desk
                 sees where the booking stands before the first dispatch. */}
             <AllocationsSection
               lines={(selected.lines || []).map((l) => ({ ...l, lineId: l.id }))}

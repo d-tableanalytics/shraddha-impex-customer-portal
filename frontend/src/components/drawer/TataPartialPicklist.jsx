@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Boxes, Send, Save } from "lucide-react";
+import { Plus, Send, Save } from "lucide-react";
 import toast from "react-hot-toast";
 import { Modal } from "../ui/Modal";
 import { ERPButton } from "../ui/ERPButton";
@@ -336,12 +336,14 @@ export const PartialPicklistModal = ({ booking, batch = null, indentBySku, onSub
 };
 
 /**
- * "Create Partial Dispatch" — always shown on a partial-dispatch booking
- * after its PO (in the Original Booking table's header), disabled (with the
- * reason) once nothing is left to schedule. Opens the form above, which
- * generates the dispatch's own partial picklist.
+ * "+ Create Partial Dispatch" — in the Partial Dispatches table's header on a
+ * partial-dispatch booking. Always shown to whoever may create one, and
+ * disabled (with the reason) until the PO is raised (`blockedReason`), while
+ * the desk has unsaved line edits, or once nothing is left to schedule.
+ * Nothing is ever created for the desk: this opens the form above, and only
+ * submitting it generates the dispatch's own partial picklist.
  */
-export const TataPartialPicklistButton = ({ booking, onGenerate, disabled, indentBySku }) => {
+export const TataPartialPicklistButton = ({ booking, onGenerate, disabled, indentBySku, blockedReason = null }) => {
   const [open, setOpen] = useState(false);
   const anyEligible = (booking.lines || []).some((l) => l.status !== "Cancelled" && eligibleQty(l) > 0);
 
@@ -351,12 +353,12 @@ export const TataPartialPicklistButton = ({ booking, onGenerate, disabled, inden
         variant="primary"
         size="sm"
         onClick={() => setOpen(true)}
-        disabled={disabled || !anyEligible}
-        title={anyEligible
+        disabled={Boolean(blockedReason) || disabled || !anyEligible}
+        title={blockedReason || (anyEligible
           ? (disabled ? "Save your changes first" : "Carve a partial dispatch out of this booking")
-          : "Every unit is already dispatched or on an active picklist"}
+          : "Every unit is already dispatched or on an active picklist")}
       >
-        <Boxes size={16} className="mr-2" /> Create Partial Dispatch
+        <Plus size={16} className="mr-1.5" /> Create Partial Dispatch
       </ERPButton>
       {open && (
         <PartialPicklistModal booking={booking} indentBySku={indentBySku} onSubmit={onGenerate} onClose={() => setOpen(false)} />

@@ -56,7 +56,7 @@ describe("a Tata booking on the Sales Desk", () => {
     api.get.mockResolvedValue({ data: { data: [] } });
   });
 
-  test("after its PO: the live summary and a visible Create Partial Dispatch", () => {
+  test("after its PO: the live summary and an enabled + Create Partial Dispatch in the Partial Dispatches header", () => {
     asUser({ role: "Admin", permissions: ["*"] });
     renderDrawer(tataBooking([split(1, 12, "Dispatched"), split(2, 5, "PO Received")]));
     const bar = screen.getByTestId("partial-dispatch-bar");
@@ -64,18 +64,21 @@ describe("a Tata booking on the Sales Desk", () => {
     expect(bar.textContent).toContain("Dispatched 12");
     expect(bar.textContent).toContain("On picklists 5");
     expect(bar.textContent).toContain("Unallocated 3");
-    const originalBooking = screen.getByTestId("original-booking");
-    expect(within(originalBooking).getByText("Create Partial Dispatch").closest("button").disabled).toBe(false);
+    const partialDispatches = screen.getByTestId("partial-dispatches");
+    expect(within(partialDispatches).getByText("Create Partial Dispatch").closest("button").disabled).toBe(false);
+    expect(within(screen.getByTestId("original-booking")).queryByText("Create Partial Dispatch")).toBeNull();
     expect(screen.getByText("Partial Dispatches")).toBeTruthy();
     expect(screen.getAllByTestId("picklist-reference").map((n) => n.textContent))
       .toEqual(["BO-2026-000777-PD1", "BO-2026-000777-PD2"]);
   });
 
-  test("before the PO: the summary, and a note instead of the button", () => {
+  test("before the PO: the summary, and the button shown but disabled", () => {
     asUser({ role: "Admin", permissions: ["*"] });
     renderDrawer(tataBooking([], { locked: false, poNumber: "-", poStatus: "PO Pending" }));
     const bar = screen.getByTestId("partial-dispatch-bar");
-    expect(screen.queryByText("Create Partial Dispatch")).toBeNull();
+    const button = within(screen.getByTestId("partial-dispatches")).getByText("Create Partial Dispatch").closest("button");
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("Available once the PO is raised");
     expect(bar.textContent).toContain("once the PO is raised");
   });
 

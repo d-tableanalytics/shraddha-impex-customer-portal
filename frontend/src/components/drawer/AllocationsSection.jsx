@@ -81,8 +81,8 @@ const BOOKING_COLUMNS = [
  * @param {object}   [indentBySku] { [skuCode]: units still open on the indent }.
  * @param {object[]} [indentOnlyLines] SKUs booked entirely on the indent, which
  *        have no line of their own: [{ skuCode, productName, quantity }].
- * @param {node}     [createAction] Shown in the Original Booking table's header:
- *        the desk's Create Partial Dispatch button (or why it is not offered yet).
+ * @param {node}     [createAction] Shown in the Partial Dispatches table's header:
+ *        the desk's "+ Create Partial Dispatch" button.
  * @param {boolean}  [internal] Staff view: shows picklist remarks.
  * @param {string}   [orderId] The booking, for each partial picklist's reference.
  * @param {boolean}  [showBeforePicklists] For a partial-dispatch booking, show
@@ -359,12 +359,9 @@ export const AllocationsSection = ({
                 as booked: these quantities never change; each partial dispatch is drawn from the confirmed units
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-xs text-slate-600 whitespace-nowrap" data-testid="dispatch-progress">
-                <b className="text-emerald-700">{totals.dispatched}</b> of <b className="text-slate-800">{totals.booked}</b> dispatched
-              </span>
-              {createAction}
-            </div>
+            <span className="text-xs text-slate-600 whitespace-nowrap" data-testid="dispatch-progress">
+              <b className="text-emerald-700">{totals.dispatched}</b> of <b className="text-slate-800">{totals.booked}</b> dispatched
+            </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-160 text-sm whitespace-nowrap">
@@ -422,14 +419,17 @@ export const AllocationsSection = ({
       {/* TABLE 2 — PARTIAL DISPATCHES: one row per SKU on each picklist,
           grouped by picklist (one tbody each). */}
       <div className="bg-white border border-primary-200 rounded-xl shadow-sm" data-testid="partial-dispatches">
-        <div className="px-5 py-4 border-b border-primary-100 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Truck size={18} className="text-primary-600" />
-          <h3 className="text-sm font-bold text-slate-800">Partial Dispatches</h3>
-          <span className="text-[11px] text-slate-500">
-            {internal
-              ? "each partial picklist drawn from this booking, with its own reference, date and status. No stock moves when one is created"
-              : "each dispatch of this booking, with its own reference, date and status"}
-          </span>
+        <div className="px-5 py-4 border-b border-primary-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Truck size={18} className="text-primary-600" />
+            <h3 className="text-sm font-bold text-slate-800">Partial Dispatches</h3>
+            <span className="text-[11px] text-slate-500">
+              {internal
+                ? "each partial picklist drawn from this booking, with its own reference, date and status. No stock moves when one is created"
+                : "each dispatch of this booking, with its own reference, date and status"}
+            </span>
+          </div>
+          {createAction}
         </div>
         {splitBatches.length === 0 ? (
           <p className="px-5 py-4 text-xs text-slate-500">No partial dispatch created yet.</p>
