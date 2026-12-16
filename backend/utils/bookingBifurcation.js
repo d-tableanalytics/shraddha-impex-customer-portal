@@ -123,6 +123,20 @@ export const isDispatchedLine = (row) =>
 const qty = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
 
 /**
+ * Units of a line that have gone out on a PARTIAL PICKLIST (a Tata 'split'
+ * batch — utils/tataDispatch.js) already dispatched or delivered.
+ *
+ * Such a line keeps its own status until EVERY unit on it has shipped, so
+ * without this the units already out would still read as held for the
+ * customer — or, on a cancelled booking (which keeps what had shipped), as
+ * released — and the booking as having dispatched nothing at all. Inward
+ * allocations are deliberately not counted: they are not partial dispatches.
+ */
+const splitShippedQty = (row) => (row.allocations || [])
+  .filter((a) => a?.source === 'split' && a.status !== 'Cancelled' && DISPATCHED_STATUSES.includes(a.status))
+  .reduce((n, a) => n + qty(a.quantity), 0);
+
+/**
  * The empty split. Returned for a SKU or booking with nothing on it, so a
  * caller never has to decide what "no rows" looks like.
  */
@@ -172,20 +186,27 @@ export const bifurcateRows = (rows = [], indentBySku = null) => {
     if (!b.brand && row.brand) b.brand = row.brand;
 
     const confirmed = qty(row.confirmedQty);
+    // Gone out on a partial picklist while the line itself is still open (or
+    // was cancelled after it): dispatched, not held and not released.
+    const shipped = Math.min(confirmed, splitShippedQty(row));
 
     // The historical ask. `bookedQty` is what the customer originally booked;
     // older rows predate the field and carry only `requestedQty`.
     b.bookedQtyEver += qty(row.bookedQty ?? row.requestedQty);
 
     if (row.status === 'Cancelled') {
-      b.cancelledQty += confirmed;
+      b.cancelledQty += confirmed - shipped;
+      b.dispatchedQty += shipped;
       continue;
     }
     if (isDispatchedLine(row)) {
       b.dispatchedQty += confirmed;
       continue;
     }
-    if (isOutstandingLine(row)) b.allocatedQty += confirmed;
+    if (isOutstandingLine(row)) {
+      b.allocatedQty += confirmed - shipped;
+      b.dispatchedQty += shipped;
+    }
     // A line that is neither cancelled, dispatched, nor still holding stock is
     // a RELEASED line — expired without a PO. Its units went back to the shelf
     // and belong in no bucket; its `bookedQtyEver` above still records the ask.
@@ -313,9 +334,11 @@ export const bifurcateSku = async (skuCode, brands = null) => {
   const filter = { skuCode: sku };
   if (Array.isArray(brands)) filter.brand = { $in: brands };
 
+  // `allocations` for the units a partial picklist has already shipped
+  // (splitShippedQty), so this agrees with the booking-wise split.
   const rows = await Order.find(
     filter,
-    'orderId skuCode brand status stockState bookedQty requestedQty confirmedQty pendingQty company date createdAt',
+    'orderId skuCode brand status stockState bookedQty requestedQty confirmedQty pendingQty company date createdAt allocations',
   ).lean();
 
   /**

@@ -426,7 +426,9 @@ export const AllocationsSection = ({
           <Truck size={18} className="text-primary-600" />
           <h3 className="text-sm font-bold text-slate-800">Partial Dispatches</h3>
           <span className="text-[11px] text-slate-500">
-            each partial picklist drawn from this booking, with its own reference, date and status. No stock moves when one is created
+            {internal
+              ? "each partial picklist drawn from this booking, with its own reference, date and status. No stock moves when one is created"
+              : "each dispatch of this booking, with its own reference, date and status"}
           </span>
         </div>
         {splitBatches.length === 0 ? (

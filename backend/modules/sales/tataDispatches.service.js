@@ -121,6 +121,15 @@ export const listTataDispatches = async ({
         return acc;
       }, {});
     totals.pendingIndentQty = awaitingIndent;
+    // A SKU booked entirely on the indent has no order row, so no line above
+    // counted it as booked. Its open units are still part of the original
+    // booking — as the drawer's Original Booking table and the booking's own
+    // bifurcation count them — so "booked" here says the same.
+    const rowSkus = new Set(live.map((r) => r.skuCode));
+    const indentOnlyQty = [...waiting.entries()]
+      .filter(([key]) => key.startsWith(`${pi}::`) && !rowSkus.has(key.slice(pi.length + 2)))
+      .reduce((n, [, units]) => n + units, 0);
+    totals.bookedQty = (totals.bookedQty || 0) + indentOnlyQty;
 
     const batches = batchesOf(bookingRows, now).filter((b) => b.kind === 'split');
     const openBatches = batches.filter((b) => b.status !== 'Cancelled' && !DONE_STAGES.includes(b.status));
