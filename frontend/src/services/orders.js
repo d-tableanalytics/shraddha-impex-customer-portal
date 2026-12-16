@@ -368,6 +368,46 @@ export const ordersApi = {
     return response.data;
   },
 
+  /**
+   * Tata bookings only — see backend/modules/sales/partialPicklist.service.js.
+   * What is left to put on a new partial picklist, per SKU line.
+   */
+  getPartialPicklistView: async (orderNumber) => {
+    const response = await api.get(`/orders/booking/${encodeURIComponent(orderNumber)}/partial-picklist`);
+    return response.data.data;
+  },
+
+  /** Draw one partial picklist: one or more SKU lines, one shared batch. */
+  generatePartialPicklist: async (orderNumber, { lines, requestedDispatchDate, remarks }) => {
+    const response = await api.post(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/partial-picklist`,
+      { lines, requestedDispatchDate, remarks },
+    );
+    return response.data.data;
+  },
+
+  /**
+   * Change one UNPROCESSED partial picklist (the batch at `at`): the quantity of
+   * a SKU already on it, its requested dispatch date, its remarks.
+   */
+  updatePartialPicklist: async (orderNumber, { at, lines, requestedDispatchDate, remarks }) => {
+    const response = await api.patch(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/partial-picklist`,
+      { at, lines, requestedDispatchDate, remarks },
+    );
+    return response.data.data;
+  },
+
+  /** Cancel one UNPROCESSED partial picklist batch. */
+  cancelPartialPicklist: async (orderNumber, lineId, seq, reason) => {
+    const response = await api.delete(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/partial-picklist/`
+      + `${encodeURIComponent(lineId)}/${encodeURIComponent(seq)}`,
+      { data: { reason } },
+    );
+    return response.data.data;
+  },
+
   // A "booking" spans multiple underlying line-item Order documents that share
   // one orderId. This used to fire one request per line item, which moved the
   // rows correctly but sent the customer one email per SKU. One booking-level

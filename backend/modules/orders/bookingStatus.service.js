@@ -39,6 +39,8 @@ import { buildBookingJourney, journeyTablesHtml } from '../../utils/bookingJourn
 import {
   bookingStatusOf, stageOf, stageLabel, isNotifiableStage, normalizeStatus,
 } from '../../utils/bookingLifecycle.js';
+import { bookingFullyDispatched, followsPartialDispatch } from '../../utils/tataDispatch.js';
+import { openBookingIndentQty } from '../../utils/stockSettlement.js';
 
 /** The customer fields the email body and the log need. Never the password. */
 const CUSTOMER_FIELDS = 'email user company customerName customerCategory preferences bookingCcEmails role';
@@ -238,6 +240,48 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
       status,
       message: `Booking ${orderId} is already at "${stageLabel(status)}".`,
     };
+  }
+
+  /**
+   * A TATA BOOKING'S UNITS LEAVE ONLY THROUGH A PARTIAL PICKLIST.
+   *
+   * For every other customer this whole-booking button IS the dispatch event.
+   * For Tata it is not: the full quantity was reserved at booking time and
+   * goes out in pieces, each through its own allocation batch (see
+   * modules/sales/partialPicklist.service.js), which is also what calls back
+   * into this function — with every line already fully dispatched — once the
+   * last piece lands. A staff member clicking "Dispatched" on the booking
+   * itself, before every piece has actually gone, would flag units as shipped
+   * that are still sitting reserved; refused here rather than only hidden in
+   * the UI, because the UI is not the only caller of this function.
+   *
+   * The ORIGINAL booking is what must be fulfilled, so units still waiting on
+   * the booking's own indent hold it back too, until they arrive and ship or
+   * the indent is closed.
+   *
+   * Applies to a Tata customer's booking and to any booking already carrying a
+   * live partial picklist, whatever the customer's category is now — see
+   * followsPartialDispatch in utils/tataDispatch.js.
+   *
+   * Only for these two terminal stages — every other transition costs nothing
+   * extra.
+   */
+  if (['Dispatched', 'Delivered'].includes(status) && rows[0]?.user) {
+    const customer = await User.findById(rows[0].user, 'customerCategory').lean();
+    if (followsPartialDispatch(rows, customer)) {
+      const awaitingIndent = await openBookingIndentQty(orderId);
+      if (!bookingFullyDispatched(rows, status, { awaitingIndent })) {
+        return {
+          ok: false,
+          code: 409,
+          message: `Booking ${orderId} still has units that have not ${status === 'Delivered' ? 'been delivered' : 'gone out'} `
+            + 'under a partial picklist'
+            + (awaitingIndent > 0 ? ` (${awaitingIndent} unit(s) are still awaited on its indent)` : '')
+            + '. Generate and move the remaining picklist(s) first — the booking moves to this stage '
+            + 'by itself once every unit has.',
+        };
+      }
+    }
   }
 
   const changedAt = new Date();

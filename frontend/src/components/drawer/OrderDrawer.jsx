@@ -88,6 +88,7 @@ import {
   usePicklistAccess, isPicklistLocked, orderWithSkus, batchWithSkus, PicklistAccessModal,
   skusOfOrder, skusOfBatch,
 } from "./PicklistAccess";
+import { followsPartialDispatch } from "../../utils/tataDispatch";
 import { stageLabel, AMENDABLE_STATUSES } from "../../constants/bookingLifecycle";
 import { formatDisplayDate } from "../../utils/dateValue";
 import { DetailSurface, DetailPanel } from "./DetailSurface";
@@ -121,7 +122,7 @@ export const OrderDrawer = ({ asPage = false, onClose }) => {
   } = useOrderHistoryStore();
   const { user } = useUserStore();
   const dismiss = onClose || (() => setSelectedOrder(null));
-  const { pendingItems, fetchPendingReservations, ensurePendingReservations } = useCartStore();
+  const { pendingItems, pendingLoaded, fetchPendingReservations, ensurePendingReservations } = useCartStore();
   const showMsilCode = useShowMsilCode();
   // This drawer is also the customer's own order-history view, so the box
   // number is limited to the desk that acts on the booking.
@@ -940,9 +941,35 @@ export const OrderDrawer = ({ asPage = false, onClose }) => {
                 </div>
 
                 {/* Stock that arrived later against this booking's indent, each
-                    receipt with its own status and pick list. */}
+                    receipt with its own status and pick list — and, for a Tata
+                    customer's booking, its partial dispatches: what has gone,
+                    what remains, and each picklist's own date and status. */}
                 <AllocationsSection
                   lines={(selectedOrder.lineItems || []).map((l) => ({ ...l, lineId: l.id }))}
+                  orderId={selectedOrder.orderNumber ?? selectedOrder.orderId}
+                  // The signed-in customer's own category (a staff reader is
+                  // never TATA, so for them only a live picklist counts).
+                  partialDispatch={followsPartialDispatch(user, selectedOrder.lineItems || [])}
+                  showBeforePicklists={poRaised}
+                  // The live open indent, once loaded; until then each line's
+                  // own pendingQty stands in.
+                  indentBySku={pendingLoaded
+                    ? bookingIndents
+                      .filter((p) => !["Cancelled", "Expired"].includes(p.status))
+                      .reduce((m, p) => ({ ...m, [p.product.code]: (m[p.product.code] || 0) + (p.pendingQuantity || 0) }), {})
+                    : undefined}
+                  // SKUs booked entirely on the indent have no line of their
+                  // own; the Original Booking table lists them from the indent
+                  // so it shows the whole booking and everything still to come.
+                  indentOnlyLines={pendingLoaded
+                    ? Object.values(bookingIndents
+                      .filter((p) => !["Cancelled", "Expired"].includes(p.status) && (p.pendingQuantity || 0) > 0
+                        && !(selectedOrder.lineItems || []).some((l) => l.skuCode === p.product.code))
+                      .reduce((m, p) => ({
+                        ...m,
+                        [p.product.code]: { skuCode: p.product.code, quantity: (m[p.product.code]?.quantity || 0) + p.pendingQuantity },
+                      }), {}))
+                    : undefined}
                   // Allocation stages are moved on the Sales Desk; here they are only shown.
                   onViewPicklist={picklistFromCustomerOrder(selectedOrder)
                     ? (batch) => openPicklist({ kind: "batch", batch })

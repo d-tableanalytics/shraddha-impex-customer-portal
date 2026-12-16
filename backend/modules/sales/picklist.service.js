@@ -97,7 +97,7 @@ export const picklistBlockedBecause = (rows = []) => {
  * (`allocationPicklistFrom…`), so they are reported separately rather than
  * being added to a pick that has already gone out.
  */
-const eligibleQty = (row) => {
+export const eligibleQty = (row) => {
   const allocated = (row.allocations || [])
     .filter((a) => a.status !== 'Cancelled')
     .reduce((n, a) => n + qty(a.quantity), 0);
@@ -162,4 +162,4 @@ export const buildPicklist = (rows = [], { indentQty = null } = {}) => {
   };
 };
 
-export default { buildPicklist, picklistBlockedBecause };
+export default { buildPicklist, picklistBlockedBecause, eligibleQty };

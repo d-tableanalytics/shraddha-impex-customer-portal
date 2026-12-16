@@ -55,6 +55,30 @@ import LoginOtp from '../models/LoginOtp.js';
  * usable as a token signature.
  */
 
+/**
+ * WHO MAY USE THIS DOOR AT ALL.
+ *
+ * The client asked for email-code sign-in for the Sales desk specifically, not
+ * for the portal generally: Sales are frequently on a phone between customer
+ * calls, where typing a password is awkward and a mailed code is not. Every
+ * other account - Admin, Inventory, Billing, HR, and every Customer category
+ * (MSIL, Tata, regular) alike - keeps the one door it has always had.
+ *
+ * `role` is the field, because it is the one the rest of the ERP already
+ * trusts for this exact question (utils/msilVisibility.js checks the same
+ * string for the same reason) and because it cannot drift out from under this
+ * check: 'Sales' is a seeded, `isSystem` role (config/permissions.js), and
+ * role.controller.js refuses to rename or delete a system role. A Super Admin
+ * can re-permission Sales freely; they cannot make 'Sales' stop meaning Sales.
+ *
+ * This is checked twice by the two callers in auth.controller.js - once before
+ * a code is minted, and again after it is spent - because a role can change in
+ * the minutes a code is alive, and a code issued while eligible must not still
+ * work after eligibility is withdrawn.
+ */
+export const OTP_ELIGIBLE_ROLE = 'Sales';
+export const isOtpEligible = (user) => user?.role === OTP_ELIGIBLE_ROLE;
+
 /** Six digits, as every authenticator and bank in the country sends. */
 export const OTP_LENGTH = 6;
 /** How long a code works for. */
@@ -255,6 +279,8 @@ export const otpEmailBody = ({ code, name, minutes = Math.round(OTP_TTL_MS / 600
 export const OTP_EMAIL_SUBJECT = 'Your sign-in code';
 
 export default {
+  OTP_ELIGIBLE_ROLE,
+  isOtpEligible,
   OTP_LENGTH,
   OTP_TTL_MS,
   OTP_RESEND_COOLDOWN_MS,

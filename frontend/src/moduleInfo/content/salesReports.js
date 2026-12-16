@@ -98,6 +98,14 @@ export default [
         "detail": "Cancels stock that arrived against this booking's indent. The record is kept as Cancelled, and the stock and the indent are restored."
       },
       {
+        "title": "Tata partial dispatch (capability: generate_partial_picklist)",
+        "detail": "A Tata customer's booking reserves its full quantity once, at booking. Its drawer shows two tables: Original Booking (every SKU as booked, with booked, confirmed, on-picklist, dispatched, remaining and unallocated quantities; the booked quantities never change) and Partial Dispatches (one row per SKU on each picklist: reference, quantity, dispatch date, status, View / Download picklist). After the PO, 'Create Partial Dispatch' in the Original Booking table carves a piece of it off to dispatch on its own requested date. Each picklist is 'Partial Dispatch N' with its own status and pick list, and can be edited (quantity, date, remarks) or cancelled while it is still at Booking Received. None of this moves stock or changes available-for-sale: the units left inventory when the PO was raised. Cancelling a picklist returns its units to this booking for another picklist, never to general stock. The booking becomes Dispatched / Delivered only when every unit of the ORIGINAL booking has gone out — including any still awaited on its indent — not when the picklists so far are done. Cancelling the booking releases only what has not been dispatched. A partial picklist only moves forward; a missed dispatch date is flagged Overdue and nothing is released for it. Moving a picklist's status needs manage_orders, a separate permission from generating it."
+      },
+      {
+        "title": "Tata Dispatches tab",
+        "detail": "Every Tata (partial-dispatch) booking and its picklists on one screen, read-only: booked, dispatched, on picklists, unallocated and pending-indent quantities per booking, the next dispatch date, and overdue / due today / due in 7 days counts. Filter by booking state (Open, Completed, All), picklist status, requested dispatch date range, overdue only and search; switch between Bookings and Picklists, and export what is shown to Excel. Clicking a row opens the booking, where every action is taken."
+      },
+      {
         "title": "Standalone Indents table",
         "detail": "Directly under Booking Items, and only when there is something to show. Lists the materials stock could not cover AT ALL — no confirmed quantity, so no row in Booking Items and nothing about them anywhere else on the screen. Columns: Booking ID, Indent ID, SKU / Product Code, Product Name, Indent Quantity and Status, plus the rate for a reader with view_pricing. Held MSIL lines carry their Convert / Cancel decision here."
       },

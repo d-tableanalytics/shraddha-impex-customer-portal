@@ -3,6 +3,23 @@ import { PRICE_TYPES, PRICE_TYPE_KEYS, asPrice, parsePriceInput } from '../../co
 import AuditLog from '../../models/AuditLog.js';
 import SkuPriceChange from '../../models/SkuPriceChange.js';
 import { runInTransaction } from '../../utils/transaction.js';
+import { emitEvent, EVENTS } from '../../utils/eventBus.js';
+
+/**
+ * Tell open screens that these SKUs' prices moved, so a quote or a valuation on
+ * screen is re-read rather than left showing the old rate. Called only after
+ * the transaction committed: a rolled-back write must announce nothing.
+ *
+ * Codes and brands only, no amounts — the payload reaches browsers.
+ */
+const announcePriceChange = (items, source) => {
+  if (!items.length) return;
+  emitEvent(EVENTS.PRICES_UPDATED, {
+    skuCodes: [...new Set(items.map((i) => i.skuCode))],
+    brands: [...new Set(items.map((i) => i.brand))],
+    source,
+  });
+};
 
 /**
  * Maintaining the price schedule on the product master — one SKU from the
@@ -197,6 +214,8 @@ export const updateSkuPricing = async ({ skuCode, brand, prices, actor, req }) =
     });
   }, { label: 'sku-pricing' });
 
+  announcePriceChange([{ skuCode, brand }], 'inventory-master');
+
   return {
     ...(await getSkuPricing({ skuCode, brand })),
     changed: Object.keys(changes),
@@ -295,6 +314,7 @@ export const processSkuPricing = async ({ rows, job, actor, req }) => {
           });
         }
       }, { label: `sku-pricing ${job.jobId}` });
+      announcePriceChange(changed, 'sku-pricing-import');
       for (const o of ops) successes.push({ rowNumber: o.rowNumber, result: { updated: o.updated, unchanged: false } });
     } catch (error) {
       // A row the database refused rolls the chunk back and is reported. Any

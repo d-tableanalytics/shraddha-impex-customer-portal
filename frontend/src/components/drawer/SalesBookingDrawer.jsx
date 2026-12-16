@@ -29,11 +29,13 @@ import { BookingStatusControl, reportStatusChange } from "./BookingStatusControl
 import { Modal } from "../ui/Modal";
 import { MsilSupplyDateBar, HeldIndentStatus, isMsilBooking } from "./MsilSupply";
 import { PicklistRequestsSection } from "./PicklistAccess";
-import { stageLabel, normalizeStatus, CLOSED_BOOKING_STATUSES } from "../../constants/bookingLifecycle";
+import { TataPartialPicklistButton, PartialPicklistModal } from "./TataPartialPicklist";
+import { followsPartialDispatch, originalBookingRows, originalBookingTotals } from "../../utils/tataDispatch";
+import { stageLabel, normalizeStatus, bookingStatusOf, CLOSED_BOOKING_STATUSES } from "../../constants/bookingLifecycle";
 import { formatRupees, withGstParts, GST_LABEL, MANUAL_PRICE_TYPE, asPrice } from "../../constants/pricing";
 import { formatDisplayDate } from "../../utils/dateValue";
 import { isMultipleOf } from "../../utils/moq";
-import { onIndentConverted } from "../../services/socketService";
+import { onIndentConverted, onPricesUpdated } from "../../services/socketService";
 import { DetailSurface, DetailPanel } from "./DetailSurface";
 // The server decides whether this booking has a picklist at all — see
 // handleOpenPicklist below.
@@ -91,6 +93,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   const {
     selected, close: closeSelected, saveItems, raisePo, setPricing, setManualPricing, reorderLines, saving, reloadSelected,
     updateAllocationBatchStatus, updateBookingStatus, cancelBooking, cancelInwardAllocation, openHistory,
+    generatePartialPicklist, cancelPartialPicklist, updatePartialPicklist,
   } = useSalesStore();
   const { user } = useUserStore();
   const close = onClose || closeSelected;
@@ -109,6 +112,11 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   const maySetSupplyDate = hasPermission(user, PERMISSIONS.EDIT_BOOKING_PRE_PO)
     || hasPermission(user, PERMISSIONS.OVERRIDE_PO_LOCK);
   const mayDecideIndent = hasPermission(user, PERMISSIONS.ASSIGN_INDENT_STOCK);
+  const mayGeneratePartialPicklist = hasPermission(user, PERMISSIONS.GENERATE_PARTIAL_PICKLIST);
+  // Cancelling an INWARD allocation: the same pair the server's route accepts
+  // (inventory.routes.js MAY_AMEND_ALLOCATION). Cancelling a PARTIAL PICKLIST
+  // is the partial-picklist key alone — the two never stand in for each other.
+  const mayAmendInwardAllocation = hasPermission(user, PERMISSIONS.AMEND_INDENT_ALLOCATION) || mayDecideIndent;
   /*
    * May this user correct the indent? The same key the route checks —
    * `edit_booking_pre_po` — and nothing else. See the note at <IndentsSection>
@@ -150,6 +158,8 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   const [cancellingAllocation, setCancellingAllocation] = useState(false);
   // An inward allocation's own pick list, when one is open.
   const [allocationDoc, setAllocationDoc] = useState(null);
+  // A partial picklist being edited (a batch from allocationBatches()).
+  const [editingPicklist, setEditingPicklist] = useState(null);
   // Whether the tier picker is open. Closed by default on both sides of the PO:
   // before it, because the ordinary path is still to choose the rate in the PO
   // dialog and this is the desk checking what each tier totals; after it,
@@ -263,9 +273,32 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
     const orderId = selected?.orderId;
     if (!orderId) return undefined;
     return onIndentConverted((payload) => {
-      if (payload?.orderId === orderId) setLiveStale(true);
+      if (payload?.orderId === orderId) setLiveStale("indent");
     }, { throttleMs: 0 });
   }, [selected?.orderId]);
+
+  /*
+   * LIVE: A PRICE ON ONE OF THIS BOOKING'S SKUS WAS EDITED IN INVENTORY.
+   *
+   * Lines already priced keep their stamped rate (applyPricing), so nothing
+   * here reprices; what moves is every figure read from the master — indent
+   * lines with no order row, and the totals built from them. Same idle-guarded
+   * re-read as a conversion. A pending conversion notice is not replaced: it
+   * says more, and the one re-read answers both.
+   */
+  const skuKey = [
+    ...(selected?.lines || []).map((l) => l.skuCode),
+    ...(selected?.indent?.lines || []).map((l) => l.skuCode),
+  ].join("|");
+  useEffect(() => {
+    if (!selected?.orderId || !skuKey) return undefined;
+    const skus = new Set(skuKey.split("|"));
+    return onPricesUpdated((payload) => {
+      if ((payload?.skuCodes || []).some((s) => skus.has(s))) {
+        setLiveStale((was) => was || "price");
+      }
+    }, { throttleMs: 0 });
+  }, [selected?.orderId, skuKey]);
 
   /**
    * Unsaved line edits. Hoisted above the early return so the live re-read
@@ -289,7 +322,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
     && !saving
     && !showModal && !showPicklist && !showPoBox
     && !editingDetails && !repricing
-    && !allocationDoc && !allocationToCancel && !confirmCancel;
+    && !allocationDoc && !allocationToCancel && !confirmCancel && !editingPicklist;
 
   useEffect(() => {
     if (!liveStale || !safeToSync || syncing.current) return;
@@ -307,6 +340,14 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   if (!selected) return null;
 
   const locked = selected.locked;
+  // Delivered by partial picklists: a Tata customer's booking, or one already
+  // carrying a live picklist (utils/tataDispatch.js — the server's own rule).
+  const partialDispatch = followsPartialDispatch(selected.customerProfile, selected.lines);
+  // The live open-indent balance per SKU, for the partial-dispatch summary
+  // (partialRows, below) and the Original Booking table.
+  const indentBySku = selected.indent?.lines
+    ? selected.indent.lines.reduce((m, l) => ({ ...m, [l.skuCode]: (m[l.skuCode] || 0) + (l.quantity || 0) }), {})
+    : undefined;
   /**
    * TWO QUESTIONS, NOT ONE.
    *
@@ -340,6 +381,13 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
    * booking is made of.
    */
   const standaloneIndent = Boolean(selected.standaloneIndent);
+  /*
+   * THE BOOKING'S STAGE, from its lines. `selected.status` cannot answer that
+   * for a booking with order rows: the server spreads lockState over it, so it
+   * reads 'PO Pending' / 'PO Generated' — never a lifecycle stage and never
+   * 'Cancelled'. A standalone booking has no rows and reports its own word.
+   */
+  const bookingStage = (!standaloneIndent && bookingStatusOf(selected.lines || [])) || selected.status;
 
   const reopenable = canEditBooking(user, selected) && !standaloneIndent;
   const editable = canAmendBookingItems(user, selected) && !standaloneIndent;
@@ -459,6 +507,42 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
    * So: append only what the draft does not already stand for.
    */
   const appendedStandaloneRows = standaloneIndent ? [] : standaloneRows;
+
+  /**
+   * THE WHOLE BOOKING'S PARTIAL-DISPATCH POSITION — the rows the Original
+   * Booking table lists (AllocationsSection), so the summary bar and the table
+   * cannot disagree: every live line, plus each SKU booked entirely on the
+   * indent. Re-read from `selected` after every generate / edit / cancel /
+   * status change.
+   */
+  const partialRows = partialDispatch
+    ? originalBookingRows(selected.lines, { indentBySku, indentOnlyLines: appendedStandaloneRows })
+    : null;
+  const partialTotals = partialRows
+    ? {
+      ...originalBookingTotals(partialRows),
+      // Reserved units not yet dispatched: what a cancellation puts back.
+      outstanding: partialRows.reduce((n, r) => n + r.breakdown.remainingReservedQty, 0),
+    }
+    : null;
+  /**
+   * Create Partial Dispatch — in the Original Booking table's header. Offered
+   * once the PO is raised (stock left inventory then; a partial picklist is
+   * carved from what that settled), to whoever holds the partial-picklist
+   * key. Before the PO, the reason instead. The server enforces all of it.
+   */
+  const partialDispatchAction = partialDispatch && selected.poStatus !== "Cancelled" && bookingStage !== "Cancelled"
+    ? (!locked ? (
+      <span className="text-[11px] text-slate-400">Available once the PO is raised</span>
+    ) : mayGeneratePartialPicklist ? (
+      <TataPartialPicklistButton
+        booking={selected}
+        indentBySku={indentBySku}
+        disabled={dirty}
+        onGenerate={(payload) => generatePartialPicklist(selected.orderId, payload)}
+      />
+    ) : null)
+    : null;
 
   /**
    * HOW WIDE THE SKU COLUMN HAS TO BE — MEASURED FROM THE CODES ON THIS BOOKING.
@@ -796,7 +880,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
   const canPicklist = Boolean(locked)
     && (selected.lines || []).length > 0
     && !selected.expiry?.expired
-    && selected.status !== "Cancelled";
+    && bookingStage !== "Cancelled";
 
   const handleOpenPicklist = async () => {
     try {
@@ -923,6 +1007,34 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
             />
           )}
 
+          {/* Partial-dispatch bookings only (Tata, or one already carrying a
+              live picklist): the full quantity is already reserved and is
+              carved into partial dispatches, each on its own date. This strip
+              is the whole booking's position at a glance; the work itself —
+              Create Partial Dispatch, each dispatch's status and picklist — is
+              in the Original Booking and Partial Dispatches tables below. */}
+          {partialDispatch && selected.poStatus !== "Cancelled" && (
+            <div
+              className="px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0"
+              data-testid="partial-dispatch-bar"
+            >
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Partial dispatch</span>
+              <span className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                <span>Booked <b className="text-slate-800">{partialTotals.booked}</b></span>
+                <span>Dispatched <b className="text-emerald-700">{partialTotals.dispatched}</b></span>
+                <span>On picklists <b className="text-primary-700">{partialTotals.onPicklists}</b></span>
+                <span>Unallocated <b className="text-slate-800">{partialTotals.unallocated}</b></span>
+                {partialTotals.pendingIndent > 0 && (
+                  <span>Pending indent <b className="text-amber-700">{partialTotals.pendingIndent}</b></span>
+                )}
+                <span>Remaining <b className="text-slate-900">{partialTotals.remaining}</b></span>
+              </span>
+              {!locked && (
+                <span className="ml-auto text-[11px] text-slate-400">Partial dispatches can be created once the PO is raised.</span>
+              )}
+            </div>
+          )}
+
           {/* Booking status — managed here on the Sales Desk (Booking History
               only shows it) — and cancellation, which is allowed at any stage. */}
           {mayManageOrders && (
@@ -930,10 +1042,10 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">Booking status</span>
                 <BookingStatusControl
-                  status={selected.status}
+                  status={bookingStage}
                   busy={statusBusy}
                   onChange={async (next) => {
-                    if (normalizeStatus(next) === normalizeStatus(selected.status)) return;
+                    if (normalizeStatus(next) === normalizeStatus(bookingStage)) return;
                     setStatusBusy(true);
                     reportStatusChange(await updateBookingStatus(selected.orderId, next), next);
                     setStatusBusy(false);
@@ -947,7 +1059,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
                   'Expired' belongs here as well as 'Cancelled': it is what a
                   STANDALONE booking reports when its indent was closed without
                   being supplied, and it has no order rows to cancel at all. */}
-              {!CLOSED_BOOKING_STATUSES.includes(selected.status) && (
+              {!CLOSED_BOOKING_STATUSES.includes(bookingStage) && (
                 <ERPButton variant="outline" size="sm" onClick={() => setConfirmCancel(true)}
                   className="text-red-600 border-red-200 hover:bg-red-50">
                   <PackageX size={16} className="mr-2" /> Cancel booking
@@ -977,11 +1089,23 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               <div className="flex items-start gap-3 p-4 rounded-xl border border-sky-200 bg-sky-50">
                 <RotateCcw size={18} className="text-sky-600 mt-0.5 shrink-0" />
                 <div className="text-sm text-sky-900 flex-1">
-                  <p className="font-bold">Stock was allocated to this booking&rsquo;s indent.</p>
-                  <p className="text-sky-800 mt-0.5">
-                    The booked and pending quantities below, and the pick list, are from before that.
-                    Refreshing replaces what is on screen, so it is waiting until you are ready.
-                  </p>
+                  {liveStale === "price" ? (
+                    <>
+                      <p className="font-bold">A price on this booking&rsquo;s SKUs was updated in Inventory.</p>
+                      <p className="text-sky-800 mt-0.5">
+                        Lines already priced keep the rate they were given; unpriced and indent values below are from before the change.
+                        Refreshing replaces what is on screen, so it is waiting until you are ready.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-bold">Stock was allocated to this booking&rsquo;s indent.</p>
+                      <p className="text-sky-800 mt-0.5">
+                        The booked and pending quantities below, and the pick list, are from before that.
+                        Refreshing replaces what is on screen, so it is waiting until you are ready.
+                      </p>
+                    </>
+                  )}
                 </div>
                 <ERPButton
                   variant="outline"
@@ -2151,26 +2275,54 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               />
             )}
 
-            {/* Stock that arrived later against this booking's indent, each
-                receipt with its own status and pick list. */}
+            {/* Stock that arrived later against this booking's indent, and —
+                on a partial-dispatch booking — its two tables: the Original
+                Booking (with Create Partial Dispatch) and the Partial
+                Dispatches carved from its reservation, each with its own
+                status and pick list. Both shown from the start, so the desk
+                sees where the booking stands before the first dispatch. */}
             <AllocationsSection
               lines={(selected.lines || []).map((l) => ({ ...l, lineId: l.id }))}
+              partialDispatch={partialDispatch}
+              orderId={selected.orderId}
+              indentBySku={indentBySku}
+              indentOnlyLines={appendedStandaloneRows}
+              showBeforePicklists
+              createAction={partialDispatchAction}
+              onDownloadPicklist={async (batch) => {
+                const ok = await handlePicklistPdf(allocationPicklistFromSalesBooking(selected, batch, { showBoxNo }));
+                if (!ok) toast.error("The PDF could not be generated.");
+              }}
+              internal
+              onEditPicklist={mayGeneratePartialPicklist && !dirty ? setEditingPicklist : undefined}
               onStatusChange={hasPermission(user, PERMISSIONS.MANAGE_ORDERS)
                 ? async (batch, status) => {
                   const res = await updateAllocationBatchStatus(selected.orderId, batch.at, status);
-                  if (res.success) toast.success(`Inward allocation ${batch.number} moved to ${stageLabel(status)}.`);
-                  else toast.error(res.error);
+                  if (res.success) {
+                    toast.success(
+                      `${batch.kind === "split" ? "Partial Dispatch" : "Inward allocation"} ${batch.number} `
+                      + `moved to ${stageLabel(status)}.`,
+                    );
+                  } else toast.error(res.error);
                   return res;
                 }
                 : undefined}
               onViewPicklist={(batch) => setAllocationDoc(
                 allocationPicklistFromSalesBooking(selected, batch, { showBoxNo }),
               )}
-              // The same authority that assigns arriving stock to indents; the
-              // server enforces it on the endpoint regardless of this prop.
-              onCancelAllocation={mayDecideIndent
+              // Cancelling an INWARD allocation is the same authority that
+              // assigns arriving stock to indents; cancelling a Tata SPLIT
+              // batch is the partial-picklist authority — two different
+              // server-side effects (see partialPicklist.service.js), so the
+              // modal below branches on `allocation.source` to call the right
+              // one, and each kind is offered only to whoever holds ITS key.
+              // The server enforces both regardless of these props.
+              onCancelAllocation={(mayAmendInwardAllocation || mayGeneratePartialPicklist)
                 ? (line, allocation) => { setAllocationReason(""); setAllocationToCancel({ line, allocation }); }
                 : undefined}
+              canCancelAllocation={(allocation) => (allocation.source === "split"
+                ? mayGeneratePartialPicklist
+                : mayAmendInwardAllocation)}
             />
           </div>
 
@@ -2244,12 +2396,32 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
           size="sm"
         >
           <div className="flex flex-col gap-3">
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Every unit on this booking goes back into available stock, and its open indent is
-              closed. {locked
-                ? "Its PO has been raised, so the units it had taken out of inventory are put back."
-                : "No PO has been raised yet."} The customer is notified. This cannot be undone.
-            </p>
+            {partialTotals && partialTotals.dispatched > 0 ? (
+              // Partial dispatch: what has gone out has gone out. Only the
+              // units still reserved (unallocated or on an undispatched
+              // picklist) are released — the server's cancelBooking rule.
+              <p className="text-xs text-slate-600 leading-relaxed">
+                <b>{partialTotals.outstanding}</b> unit(s) not yet dispatched go back into available stock,
+                any picklist not yet dispatched is cancelled, and the open indent is closed.{" "}
+                <b>{partialTotals.dispatched}</b> unit(s) already dispatched stay dispatched and are not
+                returned. The customer is notified. This cannot be undone.
+              </p>
+            ) : standaloneIndent ? (
+              // Indent-only: nothing was ever taken from stock, so nothing
+              // goes back — the server only closes the open indent.
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This booking is waiting entirely on its indent — no stock was reserved against it, so
+                none is returned. Its open indent lines are closed. The customer is notified. This
+                cannot be undone.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Every unit on this booking goes back into available stock, and its open indent is
+                closed. {locked
+                  ? "Its PO has been raised, so the units it had taken out of inventory are put back."
+                  : "No PO has been raised yet."} The customer is notified. This cannot be undone.
+              </p>
+            )}
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Reason (optional)</span>
               <input
@@ -2291,21 +2463,31 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
         <Modal
           isOpen={Boolean(allocationToCancel)}
           onClose={() => { if (!cancellingAllocation) setAllocationToCancel(null); }}
-          title="Cancel this inward allocation?"
+          title={allocationToCancel?.allocation.source === "split" ? "Cancel this partial picklist?" : "Cancel this inward allocation?"}
           size="sm"
         >
           {allocationToCancel && (
             <div className="flex flex-col gap-3">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                <b>{allocationToCancel.allocation.quantity}</b> unit(s) of{" "}
-                <b className="font-mono">{allocationToCancel.line.skuCode}</b> on {selected.orderId} go
-                back into stock
-                {allocationToCancel.allocation.indentNumber
-                  ? <> and back onto indent <b>{allocationToCancel.allocation.indentNumber}</b>, which waits for them again</>
-                  : null}.
-                {locked ? " Its PO has been raised, so the units it had taken out of inventory are put back." : ""}
-                {" "}The allocation stays on the booking, marked Cancelled. This cannot be undone.
-              </p>
+              {allocationToCancel.allocation.source === "split" ? (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  <b>{allocationToCancel.allocation.quantity}</b> unit(s) of{" "}
+                  <b className="font-mono">{allocationToCancel.line.skuCode}</b> on {selected.orderId} come off
+                  this picklist and become available for another one on the same booking. No stock moves —
+                  these units are, and stay, reserved for this customer.
+                  {" "}The picklist stays on the booking, marked Cancelled. This cannot be undone.
+                </p>
+              ) : (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  <b>{allocationToCancel.allocation.quantity}</b> unit(s) of{" "}
+                  <b className="font-mono">{allocationToCancel.line.skuCode}</b> on {selected.orderId} go
+                  back into stock
+                  {allocationToCancel.allocation.indentNumber
+                    ? <> and back onto indent <b>{allocationToCancel.allocation.indentNumber}</b>, which waits for them again</>
+                    : null}.
+                  {locked ? " Its PO has been raised, so the units it had taken out of inventory are put back." : ""}
+                  {" "}The allocation stays on the booking, marked Cancelled. This cannot be undone.
+                </p>
+              )}
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Reason (optional)</span>
                 <input
@@ -2319,7 +2501,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               </label>
               <div className="flex justify-end gap-2">
                 <ERPButton variant="outline" size="sm" onClick={() => setAllocationToCancel(null)} disabled={cancellingAllocation}>
-                  Keep allocation
+                  Keep it
                 </ERPButton>
                 <ERPButton
                   variant="danger"
@@ -2327,31 +2509,51 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
                   loading={cancellingAllocation}
                   onClick={async () => {
                     setCancellingAllocation(true);
-                    const res = await cancelInwardAllocation({
-                      orderId: selected.orderId,
-                      lineId: allocationToCancel.line.lineId,
-                      seq: allocationToCancel.allocation.seq,
-                      reason: allocationReason.trim(),
-                    });
+                    const isSplit = allocationToCancel.allocation.source === "split";
+                    const res = isSplit
+                      ? await cancelPartialPicklist({
+                        orderId: selected.orderId,
+                        lineId: allocationToCancel.line.lineId,
+                        seq: allocationToCancel.allocation.seq,
+                        reason: allocationReason.trim(),
+                      })
+                      : await cancelInwardAllocation({
+                        orderId: selected.orderId,
+                        lineId: allocationToCancel.line.lineId,
+                        seq: allocationToCancel.allocation.seq,
+                        reason: allocationReason.trim(),
+                      });
                     setCancellingAllocation(false);
                     if (res.success) {
                       toast.success(
-                        res.data?.indentRestored === false
-                          ? "Allocation cancelled and stock returned. Its indent was already cancelled, so it was not reopened."
-                          : "Allocation cancelled. The units are back in stock and on their indent.",
+                        isSplit
+                          ? "Picklist cancelled. The quantity is available for another picklist on this booking."
+                          : res.data?.indentRestored === false
+                            ? "Allocation cancelled and stock returned. Its indent was already cancelled, so it was not reopened."
+                            : "Allocation cancelled. The units are back in stock and on their indent.",
                       );
                       setAllocationToCancel(null);
                     } else {
-                      toast.error(res.error || "The allocation could not be cancelled.");
+                      toast.error(res.error || "This could not be cancelled.");
                     }
                   }}
                 >
-                  Cancel allocation
+                  {allocationToCancel.allocation.source === "split" ? "Cancel picklist" : "Cancel allocation"}
                 </ERPButton>
               </div>
             </div>
           )}
         </Modal>
+
+        {editingPicklist && (
+          <PartialPicklistModal
+            booking={selected}
+            batch={editingPicklist}
+            indentBySku={indentBySku}
+            onSubmit={(payload) => updatePartialPicklist(selected.orderId, payload)}
+            onClose={() => setEditingPicklist(null)}
+          />
+        )}
 
         {allocationDoc && (
           <PicklistPreview

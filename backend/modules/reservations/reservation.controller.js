@@ -26,6 +26,7 @@ import {
   resolveBookingCustomer, loadBookingCustomer, creatorStamp, actorName, customerLabel,
 } from '../../utils/bookingActor.js';
 import { creatorEmails } from '../../utils/bookingRecipients.js';
+import { announceIndentOnlyBookingEnd } from '../../utils/bookingEndNotice.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
 
 /**
@@ -958,6 +959,14 @@ export const cancelReservation = async (req, res, next) => {
         title: 'Indent Cancelled',
         message: `${req.user.company || req.user.user || req.user.email} cancelled indent line ${reservation.skuCode} x${reservation.quantity} (${reservation.indentNumber || reservation.reservationId}).`,
         type: 'reservation',
+      });
+    }
+
+    // The last open line of an indent-only booking ends the booking itself.
+    if (isIndent) {
+      await announceIndentOnlyBookingEnd({
+        indentNumber: reservation.indentNumber,
+        reason: `Cancelled by ${byName}`,
       });
     }
 

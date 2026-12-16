@@ -62,6 +62,12 @@ export const PERMISSIONS = {
   POST_STOCK_IN: "post_stock_in",
   // Indent Stock Assignment: which customer indent arriving stock goes to.
   ASSIGN_INDENT_STOCK: "assign_indent_stock",
+  // Re-assign or cancel an inward allocation already made. The server accepts
+  // this OR assign_indent_stock (inventory.routes.js MAY_AMEND_ALLOCATION).
+  AMEND_INDENT_ALLOCATION: "amend_indent_allocation",
+  // Tata customers: draw, modify or cancel a partial picklist against a
+  // booking's own reserved quantity. MIRRORS backend/config/permissions.js.
+  GENERATE_PARTIAL_PICKLIST: "generate_partial_picklist",
   POST_STOCK_OUT: "post_stock_out",
   ADJUST_STOCK: "adjust_stock",
   APPROVE_ADJUSTMENT: "approve_adjustment",
@@ -271,6 +277,7 @@ export const FALLBACK_ROLE_PERMISSIONS = {
     PERMISSIONS.VIEW_INVENTORY_HEALTH,
     PERMISSIONS.VIEW_INVENTORY_IMPORT,
     PERMISSIONS.ASSIGN_INDENT_STOCK,
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
     PERMISSIONS.VIEW_O2D,
     PERMISSIONS.CREATE_O2D_ORDER,
     PERMISSIONS.WORK_O2D_STAGE,

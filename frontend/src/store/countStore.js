@@ -71,7 +71,9 @@ export const useCountStore = create((set, get) => ({
         const counted = Number(v);
         // A reason is only required when the figures differ; the server is the
         // authority on that, this just avoids a guaranteed round-trip failure.
-        const needsReason = row && counted !== row.expectedQuantity;
+        // The shelf is expected to hold on-hand plus any PO-settled units still
+        // awaiting dispatch (a Tata booking's), which on-hand no longer counts.
+        const needsReason = row && counted !== row.expectedQuantity + (row.awaitingDispatchQuantity || 0);
         return {
           skuCode,
           countedQuantity: counted,

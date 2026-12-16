@@ -30,6 +30,10 @@ const reservationSchema = new mongoose.Schema({
   // 7 days): when, and why. It holds no stock, so nothing is released.
   cancelledAt: { type: Date, default: null },
   cancellationReason: { type: String, default: null },
+  // Set on an indent-only booking's FIRST line when its "booking cancelled"
+  // mail is sent, by a conditional update — so a booking whose last lines are
+  // cancelled at the same moment is announced once (utils/bookingEndNotice.js).
+  bookingEndNotifiedAt: { type: Date, default: null },
   lastReminderSent: { type: String, default: null }, // e.g. 'day5', 'day7'
 
   // ── Scheduled availability ────────────────────────────────────────────────

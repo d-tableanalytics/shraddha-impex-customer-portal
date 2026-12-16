@@ -52,6 +52,8 @@ const stockAdjustmentSchema = new mongoose.Schema(
         locationCode: String,
         beforeQuantity: Number,
         countedQuantity: Number,
+        // PO-settled units still on the shelf, counted past (StockCountLine).
+        awaitingDispatchQuantity: Number,
         difference: Number,
         reasonCode: String,
         transactionId: String,

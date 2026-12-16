@@ -157,6 +157,16 @@ export const PERMISSIONS = {
   ASSIGN_INDENT_STOCK: 'assign_indent_stock',
   TRANSFER_STOCK: 'transfer_stock',                     // (M7) inter-location transfers
   /**
+   * Draw, modify or cancel a partial picklist against a Tata customer's
+   * booking: the full quantity is reserved at confirmation, and this is what
+   * lets it be picked and dispatched in pieces instead of all at once — see
+   * modules/sales/partialPicklist.service.js. Its own key rather than a reuse
+   * of ASSIGN_INDENT_STOCK or MANAGE_ORDERS: it is neither "choose which
+   * indent gets arriving stock" nor "move the booking's own stage", and a
+   * Super Admin composing a role should be able to grant exactly this.
+   */
+  GENERATE_PARTIAL_PICKLIST: 'generate_partial_picklist',
+  /**
    * (M1) Remove a SKU from the catalogue entirely.
    *
    * Its own permission, and Admin-only, for the same reason MANAGE_BOX_NUMBER
@@ -716,6 +726,8 @@ export const BASELINE_ROLE_PERMISSIONS = {
     PERMISSIONS.VIEW_INVENTORY_IMPORT,
     // Sales decides which customer's indent arriving stock goes to.
     PERMISSIONS.ASSIGN_INDENT_STOCK,
+    // Sales draws and manages Tata customers' partial picklists.
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
     // O2D stages 1 and 2: Sales receives the customer PO and hands it to
     // Billing. No override — amending a booking is not approving an exception.
     PERMISSIONS.VIEW_O2D,

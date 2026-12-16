@@ -228,6 +228,9 @@ const DELIBERATE_ADDITIONS = {
      * to the wildcard alike (utils/bookingLock.js).
      */
     PERMISSIONS.AMEND_BOOKING_POST_PO,
+    // Tata bookings: draw, modify or cancel a partial picklist against the
+    // customer's own already-reserved quantity.
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
     ...WORK_QUEUE_DOER,
   ]),
   // O2D stage 7's acknowledgement and stage 9's dispatch.

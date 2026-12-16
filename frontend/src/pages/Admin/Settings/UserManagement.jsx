@@ -115,6 +115,7 @@ const CATEGORY_STYLES = {
   Customer: 'bg-amber-50 text-amber-700 border-amber-200',
   'Regular Customer': 'bg-amber-50 text-amber-700 border-amber-200',
   'Non-MSIL': 'bg-amber-50 text-amber-700 border-amber-200',
+  TATA: 'bg-indigo-50 text-indigo-700 border-indigo-200',
 };
 
 const STATUS_STYLES = {
@@ -173,11 +174,17 @@ const emptyForm = {
 const SALES_LEVEL = 'Sales User';
 
 /**
- * The levels that ARE a customer. Both sit on the Customer role and differ only
- * by category, and both trade with us — so both need the master details, and
- * neither may be created without them.
+ * The levels that ARE a customer. All three sit on the Customer role and
+ * differ only by category, and all three trade with us — so all three need
+ * the master details, and none may be created without them.
+ *
+ * 'TATA' is the Tata basic-flow customer type: full quantity booked and
+ * reserved up front, dispatched later in partial picklists — see
+ * backend/utils/tataCustomer.js and modules/sales/partialPicklist.service.js.
+ * Unlike MSIL it is NOT exempt from MOQ (see moqPayload below), because
+ * nothing in that workflow asked for an exemption.
  */
-const CUSTOMER_LEVELS = ['Customer', 'MSIL'];
+const CUSTOMER_LEVELS = ['Customer', 'MSIL', 'TATA'];
 const isCustomerLevel = (level) => CUSTOMER_LEVELS.includes(level);
 
 /**
@@ -305,7 +312,11 @@ const MoqConfiguration = ({ level, mode, value, onChange, inputCls }) => {
 /** The level an existing account currently sits at. Never guesses. */
 const accessLevelOf = (u) => {
   const role = u?.role || 'Customer';
-  if (role === 'Customer') return u?.customerCategory === 'MSIL' ? 'MSIL' : 'Customer';
+  if (role === 'Customer') {
+    if (u?.customerCategory === 'MSIL') return 'MSIL';
+    if (u?.customerCategory === 'TATA') return 'TATA';
+    return 'Customer';
+  }
   if (role === 'Sales') return SALES_LEVEL;
   return role;
 };
@@ -313,6 +324,7 @@ const accessLevelOf = (u) => {
 /** What a chosen level means in the fields the server stores. */
 const accessLevelToFields = (level) => {
   if (level === 'MSIL') return { role: 'Customer', customerCategory: 'MSIL' };
+  if (level === 'TATA') return { role: 'Customer', customerCategory: 'TATA' };
   if (level === 'Customer') return { role: 'Customer', customerCategory: 'Customer' };
   if (level === SALES_LEVEL) return { role: 'Sales' };
   // Every other level IS the role. The category is deliberately left alone:
@@ -331,7 +343,7 @@ const accessLevelToFields = (level) => {
  */
 const accessLevelsFor = (actor, customRoles = []) =>
   assignableRolesFor(actor, customRoles).flatMap((role) => {
-    if (role === 'Customer') return ['Customer', 'MSIL'];
+    if (role === 'Customer') return ['Customer', 'MSIL', 'TATA'];
     if (role === 'Sales') return [SALES_LEVEL];
     return [role];
   });
@@ -462,7 +474,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
   // offers, so an account is created at the level it would later be edited to
   // rather than through a different pair of dropdowns.
   const forAudience = (levels) => levels.filter((l) =>
-    isCustomerAudience ? (l === 'Customer' || l === 'MSIL') : (l !== 'Customer' && l !== 'MSIL'),
+    isCustomerAudience ? isCustomerLevel(l) : !isCustomerLevel(l),
   );
   const addLevels = forAudience(accessLevelsFor(user, customRoles));
 
@@ -957,7 +969,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
                         <td className="px-6 py-4">
                           {isCustomer ? (
                             <select
-                              value={u.customerCategory === 'MSIL' ? 'MSIL' : 'Customer'}
+                              value={['MSIL', 'TATA'].includes(u.customerCategory) ? u.customerCategory : 'Customer'}
                               onChange={(e) => handleCategoryChange(u._id, e.target.value)}
                               disabled={u.archived}
                               title={u.archived ? 'Restore the account to Active to edit it' : undefined}
@@ -965,6 +977,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
                             >
                               <option value="Customer">Customer</option>
                               <option value="MSIL">MSIL</option>
+                              <option value="TATA">TATA</option>
                             </select>
                           ) : (
                             /* Was hardcoded "N/A (Admin)", which labelled a Sales
@@ -1189,7 +1202,7 @@ export const UserManagement = ({ audience = 'internal' }) => {
                   Customer master details
                 </h4>
                 <p className="text-[11px] text-amber-700 mt-0.5 leading-relaxed">
-                  Required for {form.accessLevel === 'MSIL' ? 'an MSIL' : 'a Customer'} account —
+                  Required for {form.accessLevel === 'MSIL' ? 'an MSIL' : form.accessLevel === 'TATA' ? 'a TATA' : 'a Customer'} account —
                   these identify the entity we trade with, and appear with the account's bookings.
                 </p>
               </div>

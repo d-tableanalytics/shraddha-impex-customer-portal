@@ -3,6 +3,7 @@ import Reservation from '../../models/Reservation.js';
 import User from '../../models/User.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { notifyUser } from '../../utils/notify.js';
+import { announceIndentOnlyBookingEnd } from '../../utils/bookingEndNotice.js';
 import { findProductBySku } from '../../utils/stockLedger.js';
 import { isMsilCustomer, supplyDecision } from '../../utils/msilSupply.js';
 import { parseIstDay, istDayStart, formatIstDate } from '../../utils/businessDay.js';
@@ -230,6 +231,9 @@ export const cancelIndent = async ({ id, reason = null, actor, req }) => {
     message: `Indent line ${indent.skuCode} x${indent.quantity} (${ref}) has been cancelled.`,
     type: 'reservation',
   });
+
+  // The last open line of an indent-only booking ends the booking itself.
+  await announceIndentOnlyBookingEnd({ indentNumber: indent.indentNumber, reason: why });
 
   return { reservationId: indent.reservationId, status: 'Cancelled' };
 };

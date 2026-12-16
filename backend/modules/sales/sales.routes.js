@@ -7,6 +7,7 @@ import {
   setBookingSupplyDate, convertHeldIndent, cancelHeldIndent,
   updateBookingIndentLine, deleteBookingIndentLine,
   getPicklistRequests, decidePicklistRequestLine,
+  getTataDispatches,
 } from './sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
@@ -19,6 +20,9 @@ const router = express.Router();
 router.use(protect);
 
 router.get('/bookings', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookings);
+// Every Tata booking's partial-dispatch position — what is due, overdue and
+// unscheduled — on the desk's Tata Dispatches tab. Read-only, the desk's gate.
+router.get('/tata-dispatches', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getTataDispatches);
 router.get('/bookings/:orderId', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingDetail);
 // The booking's full history (Sales Desk "Action"). Read-only, same gate as the detail.
 router.get('/bookings/:orderId/history', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingHistory);

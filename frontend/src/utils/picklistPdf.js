@@ -28,8 +28,13 @@ const fmtDate = (d) => {
   return date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
 
+// A partial picklist is named by its own reference (BO-…-PD2), so each
+// dispatch of one booking downloads as a separate file rather than as another
+// copy of the booking's PO.
 const safeFilename = (doc) =>
-  `${doc.poNumber ? "PO" : "Picklist"}_${doc.poNumber || doc.orderId}_${doc.customer.name || "Customer"}`
+  `${doc.picklistReference
+    ? `Picklist_${doc.picklistReference}`
+    : `${doc.poNumber ? "PO" : "Picklist"}_${doc.poNumber || doc.orderId}`}_${doc.customer.name || "Customer"}`
     .replace(/[^A-Za-z0-9_-]+/g, "_")
     .replace(/_+/g, "_")
     .replace(/_$/, "") + ".pdf";
@@ -114,6 +119,12 @@ export const downloadPicklistPdf = async (docModel) => {
     const right = [
       ["Booking No.", docModel.orderId || "—"],
       ...(docModel.allocationLabel ? [["Allocation", docModel.allocationLabel]] : []),
+      ...(docModel.picklistReference ? [["Picklist Ref.", docModel.picklistReference]] : []),
+      ...(docModel.requestedDispatchDate ? [["Dispatch On", fmtDate(docModel.requestedDispatchDate)]] : []),
+      ...(docModel.picklistCreatedBy
+        ? [["Created", `${docModel.picklistCreatedBy}${docModel.picklistCreatedAt ? `, ${fmtDate(docModel.picklistCreatedAt)}` : ""}`]]
+        : []),
+      ...(docModel.picklistRemarks ? [["Instructions", docModel.picklistRemarks]] : []),
       ["PO No.", docModel.poNumber || "Not raised"],
       ["PO Date", docModel.poDate ? fmtDate(docModel.poDate) : "—"],
       ["Payment Term", docModel.paymentTerm || "—"],

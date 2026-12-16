@@ -134,7 +134,7 @@ export const CustomerSelect = ({
             </p>
             <p className="text-[11px] text-slate-500 truncate">
               {[value.company, value.email].filter(Boolean).join(" · ") || "—"}
-              {value.customerCategory ? ` · ${String(value.customerCategory).toUpperCase() === "MSIL" ? "MSIL" : "Customer"}` : ""}
+              {value.customerCategory ? ` · ${["MSIL", "TATA"].includes(String(value.customerCategory).toUpperCase()) ? String(value.customerCategory).toUpperCase() : "Customer"}` : ""}
             </p>
           </div>
           <button

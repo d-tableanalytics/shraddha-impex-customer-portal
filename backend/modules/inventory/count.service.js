@@ -6,6 +6,7 @@ import StockBalance from '../../models/StockBalance.js';
 import StockMovement from '../../models/StockMovement.js';
 import Location from '../../models/Location.js';
 import Order from '../../models/Order.js';
+import User from '../../models/User.js';
 import { Product } from '../../models/Product.js';
 import { nextSequence } from '../../models/Counter.js';
 import { postBatch } from './ledger.service.js';
@@ -17,6 +18,7 @@ import { resolveConfig } from './config.service.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { isDuplicateKeyError } from '../../utils/mongoSession.js';
 import { emitEvent, EVENTS } from '../../utils/eventBus.js';
+import { outstandingQty } from '../../utils/tataDispatch.js';
 
 /**
  * Stock Count Service (IMS Module M7).
@@ -62,6 +64,52 @@ const assertTransition = (from, to) => {
 };
 
 const sameUser = (a, b) => a && b && String(a) === String(b);
+
+/**
+ * PO-SETTLED UNITS STILL ON THE SHELF, per `skuCode::brand`.
+ *
+ * Raising a PO issues a booking's units out of on-hand (utils/stockSettlement.js),
+ * but a partial-dispatch booking — a Tata customer's, or one already carrying a
+ * partial picklist (utils/tataDispatch.js followsPartialDispatch) — keeps them in
+ * the warehouse until each picklist is dispatched, possibly weeks later. Counted
+ * against on-hand alone they read as surplus, and approving that surplus would
+ * return units already sold to that customer to general stock.
+ *
+ * Per line it is outstandingQty: confirmed units not yet on a Dispatched or
+ * Delivered batch — the figure the booking's own completion rule reads. Other
+ * customer types are left out: their dispatch is not tracked per unit.
+ */
+const awaitingDispatchBySku = async (skuCodes) => {
+  const result = new Map();
+  if (!skuCodes?.length) return result;
+  const [tata, partialBookings] = await Promise.all([
+    User.find({ customerCategory: 'TATA' }, '_id').lean(),
+    Order.distinct('orderId', {
+      stockState: 'consumed',
+      status: { $ne: 'Cancelled' },
+      allocations: { $elemMatch: { source: 'split', status: { $ne: 'Cancelled' } } },
+    }),
+  ]);
+  if (tata.length === 0 && partialBookings.length === 0) return result;
+
+  const rows = await Order.find({
+    skuCode: { $in: [...new Set(skuCodes)] },
+    stockState: 'consumed',
+    status: { $ne: 'Cancelled' },
+    $or: [{ user: { $in: tata.map((u) => u._id) } }, { orderId: { $in: partialBookings } }],
+  }, 'orderId skuCode brand confirmedQty allocations').lean();
+
+  for (const row of rows) {
+    const units = outstandingQty(row);
+    if (units <= 0) continue;
+    const key = `${row.skuCode}::${row.brand}`;
+    const entry = result.get(key) || { quantity: 0, bookings: new Set() };
+    entry.quantity += units;
+    entry.bookings.add(row.orderId);
+    result.set(key, entry);
+  }
+  return result;
+};
 
 // ─── Session creation ────────────────────────────────────────────────────────
 
@@ -135,9 +183,11 @@ export const createCount = async ({
     'skuCode brand description boxNo',
   ).lean();
   const byKey = new Map(products.map((p) => [`${p.skuCode}::${p.brand}`, p]));
+  const awaiting = await awaitingDispatchBySku(balances.map((b) => b.skuCode));
 
   const lines = balances.map((b) => {
     const p = byKey.get(`${b.skuCode}::${b.brand}`);
+    const held = awaiting.get(`${b.skuCode}::${b.brand}`);
     return {
       count: count._id,
       countId,
@@ -151,6 +201,8 @@ export const createCount = async ({
       // FROZEN. Never refreshed for the life of the session.
       expectedQuantity: b.onHand ?? 0,
       expectedAt: now,
+      // Frozen with it: units the shelf holds that on-hand no longer does.
+      ...(held ? { awaitingDispatchQuantity: held.quantity, awaitingDispatchBookings: [...held.bookings] } : {}),
       verificationStatus: 'Pending',
       openLock: true,
     };
@@ -243,13 +295,22 @@ export const recordCounts = async ({ countId, lines, actor, req }) => {
       continue;
     }
 
-    const difference = counted - line.expectedQuantity;
+    // The shelf also holds PO-settled units awaiting dispatch (awaitingDispatchBySku).
+    // They are not on-hand, so only what is counted beyond them can be free
+    // stock. A count below them is a shortfall on a sold booking: surfaced as a
+    // variance, never written as negative stock.
+    const awaiting = line.awaitingDispatchQuantity || 0;
+    const difference = Math.max(0, counted - awaiting) - line.expectedQuantity;
+    const dispatchShortfall = Math.max(0, awaiting - counted);
+    const variance = difference !== 0 || dispatchShortfall > 0;
 
     // BR-22 — a variance must be explained. A matching count needs no reason.
     const reasonCode = raw.reasonCode ? String(raw.reasonCode).trim().toUpperCase() : null;
-    if (difference !== 0) {
+    if (variance) {
       if (!reasonCode) {
-        errors.push(`${where}: ${skuCode} differs by ${difference} and needs a reason code.`);
+        errors.push(dispatchShortfall > 0
+          ? `${where}: ${skuCode} is ${dispatchShortfall} short of the ${awaiting} unit(s) awaiting dispatch and needs a reason code.`
+          : `${where}: ${skuCode} differs by ${difference} and needs a reason code.`);
         continue;
       }
       if (validCodes.size > 0 && !validCodes.has(reasonCode)) {
@@ -265,9 +326,9 @@ export const recordCounts = async ({ countId, lines, actor, req }) => {
           $set: {
             countedQuantity: counted,
             difference,
-            reasonCode: difference === 0 ? null : reasonCode,
+            reasonCode: variance ? reasonCode : null,
             note: raw.note ? String(raw.note) : null,
-            verificationStatus: difference === 0 ? 'Matched' : 'Variance',
+            verificationStatus: variance ? 'Variance' : 'Matched',
             adjustmentRequired: difference !== 0,
             countedBy: actor._id,
             countedAt: now,
@@ -352,17 +413,35 @@ export const submitCount = async ({ countId, allowUncounted = false, actor, req 
     skuCode: { $in: lines.map((l) => l.skuCode) },
   }, 'skuCode brand onHand').lean();
   const liveByKey = new Map(balances.map((b) => [`${b.skuCode}::${b.brand}`, b.onHand ?? 0]));
+  // A picklist dispatched mid-count takes units off the shelf without touching
+  // on-hand, so the frozen awaiting-dispatch figure is re-checked as well.
+  const awaitingNow = await awaitingDispatchBySku(lines.map((l) => l.skuCode));
 
   const moved = [];
   const ops = [];
   for (const line of lines) {
-    const live = liveByKey.get(`${line.skuCode}::${line.brand}`) ?? 0;
-    if (live !== line.expectedQuantity) {
-      moved.push({ skuCode: line.skuCode, expected: line.expectedQuantity, now: live });
+    const key = `${line.skuCode}::${line.brand}`;
+    const live = liveByKey.get(key) ?? 0;
+    const frozenAwaiting = line.awaitingDispatchQuantity || 0;
+    const awaitingAtSubmit = awaitingNow.get(key)?.quantity ?? 0;
+    if (live !== line.expectedQuantity || awaitingAtSubmit !== frozenAwaiting) {
+      const awaitingMoved = awaitingAtSubmit !== frozenAwaiting;
+      moved.push({
+        skuCode: line.skuCode,
+        expected: line.expectedQuantity,
+        now: live,
+        ...(awaitingMoved ? { awaitingDispatch: frozenAwaiting, awaitingDispatchNow: awaitingAtSubmit } : {}),
+      });
       ops.push({
         updateOne: {
           filter: { _id: line._id },
-          update: { $set: { movedDuringCount: true, balanceAtSubmit: live } },
+          update: {
+            $set: {
+              movedDuringCount: true,
+              balanceAtSubmit: live,
+              ...(awaitingMoved ? { awaitingDispatchAtSubmit: awaitingAtSubmit } : {}),
+            },
+          },
         },
       });
     }
@@ -518,9 +597,11 @@ export const postCount = async ({ countId, actor, req }) => {
       locationCode: l.locationCode,
       quantity: l.difference,
       beforeQuantity: l.expectedQuantity,
-      afterQuantity: l.countedQuantity,
+      // On-hand after the count: what was counted less the units still awaiting
+      // dispatch (recordCounts) — equal to countedQuantity when there are none.
+      afterQuantity: l.expectedQuantity + l.difference,
       reasonCode: l.reasonCode,
-      note: l.note,
+      note: awaitingNote(l),
     })),
   }, req);
 
@@ -584,6 +665,7 @@ export const postCount = async ({ countId, actor, req }) => {
       locationCode: l.locationCode,
       beforeQuantity: l.expectedQuantity,
       countedQuantity: l.countedQuantity,
+      ...(l.awaitingDispatchQuantity ? { awaitingDispatchQuantity: l.awaitingDispatchQuantity } : {}),
       difference: l.difference,
       reasonCode: l.reasonCode,
       transactionId: txnBySku.get(`${l.skuCode}::${l.brand}`) ?? null,
@@ -621,6 +703,7 @@ export const postCount = async ({ countId, actor, req }) => {
           skuCode: l.skuCode,
           beforeQuantity: l.expectedQuantity,
           countedQuantity: l.countedQuantity,
+          ...(l.awaitingDispatchQuantity ? { awaitingDispatchQuantity: l.awaitingDispatchQuantity } : {}),
           difference: l.difference,
           reasonCode: l.reasonCode,
           transactionId: txnBySku.get(`${l.skuCode}::${l.brand}`) ?? null,
@@ -650,6 +733,14 @@ export const postCount = async ({ countId, actor, req }) => {
     decreases,
     oversold,
   };
+};
+
+/** The line's note, plus the awaiting-dispatch units its variance was measured past. */
+const awaitingNote = (l) => {
+  if (!l.awaitingDispatchQuantity) return l.note ?? null;
+  const held = `Shelf also held ${l.awaitingDispatchQuantity} PO-settled unit(s) awaiting dispatch`
+    + (l.awaitingDispatchBookings?.length ? ` (${l.awaitingDispatchBookings.join(', ')})` : '');
+  return l.note ? `${l.note} — ${held}` : held;
 };
 
 /** Release the SKU locks so the counted SKUs can be counted again. */

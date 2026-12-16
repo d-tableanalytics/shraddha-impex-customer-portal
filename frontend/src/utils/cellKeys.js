@@ -84,6 +84,7 @@ export const CELL_KEYS = {
   "sales.bookings": { view: ["view_all_bookings"], create: ["create_order"], edit: ["edit_booking_pre_po"], delete: ["override_po_lock"], approve: ["raise_po"] },
   "sales.post_po_amendment": { edit: ["amend_booking_post_po"] },
   "sales.pricing": { view: ["view_pricing"], edit: ["set_booking_pricing", "manage_pricing", "raise_po"] },
+  "sales.tata_partial_picklist": { edit: ["generate_partial_picklist"] },
   "inventory.dashboard": { view: ["view_inventory_dashboard"] },
   "inventory.master": { view: ["view_inventory"], create: ["manage_inventory_master"], edit: ["manage_inventory_master"], delete: ["delete_sku"] },
   "inventory.health": { view: ["view_inventory_health"] },

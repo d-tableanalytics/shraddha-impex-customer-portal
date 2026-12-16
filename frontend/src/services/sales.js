@@ -16,6 +16,21 @@ export const salesApi = {
   },
 
   /**
+   * Every partial-dispatch (Tata) booking and its picklists, read-only:
+   * `{ bookings, picklists, meta: { overdue, dueToday, dueThisWeek, ... } }`.
+   * Filters: state ('open'|'completed'|'all'), status (a picklist stage or
+   * 'open'), from / to ('YYYY-MM-DD', requested dispatch date), overdue, search.
+   */
+  getTataDispatches: async (filters = {}, { signal } = {}) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== "" && v !== false) params.set(k, v === true ? "1" : String(v));
+    }
+    const res = await api.get(`/sales/tata-dispatches?${params.toString()}`, { signal });
+    return res.data.data;
+  },
+
+  /**
    * The booking's whole journey (read-only): `{ booking, lines, indents, events }`
    * — created, indent raised, stock allocated, PO raised, status changes and
    * every later update, each with where it was raised from and by whom.

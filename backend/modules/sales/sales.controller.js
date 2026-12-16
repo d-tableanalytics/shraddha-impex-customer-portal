@@ -52,6 +52,31 @@ import { FieldValidationError } from '../../utils/bookingFields.js';
 import { setSupplyDate, convertIndent, cancelIndent } from './msilSupply.service.js';
 import { requestsForBooking, decideLine, pendingByOrder } from './picklistAccess.service.js';
 import { getBookingHistory as readBookingHistory } from './bookingHistory.service.js';
+import { listTataDispatches } from './tataDispatches.service.js';
+
+/**
+ * GET /sales/tata-dispatches?state=&status=&from=&to=&overdue=1&search=
+ *
+ * Every Tata booking's partial-dispatch position, and its picklists, for the
+ * desk's Tata Dispatches tab. See tataDispatches.service.js.
+ */
+export const getTataDispatches = async (req, res, next) => {
+  try {
+    const q = req.query || {};
+    const state = ['open', 'completed', 'all'].includes(q.state) ? q.state : 'open';
+    const data = await listTataDispatches({
+      state,
+      status: String(q.status || '').trim(),
+      from: String(q.from || '').trim(),
+      to: String(q.to || '').trim(),
+      overdue: ['1', 'true', 'yes'].includes(String(q.overdue || '').toLowerCase()),
+      search: String(q.search || '').trim().slice(0, 100),
+    });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * Sales desk: review confirmed bookings, amend them while the PO is pending,
@@ -156,7 +181,7 @@ const bookingMoq = async (req, rows) => {
  * numbering, not a picking instruction, and the desk reconciles on the current
  * one. See utils/msilResolver.js.
  */
-const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, msilCodes = null } = {}) => {
+const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, msilCodes = null, productNames = null } = {}) => {
   const indentBySku = await openIndentBySku(rows[0]?.orderId);
 
   /**
@@ -185,13 +210,14 @@ const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, m
       : indentRaw.lines,
   };
 
-  const facts = (boxNumbers && msilCodes) ? null : await currentProductFacts(rows);
+  const facts = (boxNumbers && msilCodes && productNames) ? null : await currentProductFacts(rows);
 
   return shapeBooking(rows, boxNumbers ?? facts.boxNumbers, {
     includePricing,
     indentBySku,
     indent,
     msilCodes: msilCodes ?? facts.msilCodes,
+    productNames: productNames ?? facts.productNames,
     moq: await bookingMoq(req, rows),
     value: includePricing ? await valueBooking({ rows, indentBySku }) : null,
   });
@@ -487,7 +513,7 @@ export const getBookings = async (req, res, next) => {
     }
 
     // One lookup for every row on the screen, not one per booking.
-    const { boxNumbers, msilCodes } = await currentProductFacts(rows);
+    const { boxNumbers, msilCodes, productNames } = await currentProductFacts(rows);
     const all = await attachCustomerDetails(
       // One indent query for the whole page rather than one per booking - see
       // openIndentsByOrder.
@@ -505,6 +531,7 @@ export const getBookings = async (req, res, next) => {
           shaped.push({
             ...shapeBooking(b, boxNumbers, {
               msilCodes,
+              productNames,
               includePricing: mayPrice(req.user),
               indentBySku,
               value: mayPrice(req.user) ? await valueBooking({ rows: b, indentBySku }) : null,
@@ -934,8 +961,12 @@ const runUpdateItems = async (req, session) => {
     if (!held) continue;
     const line = incoming.find((l) => l.id && String(l.id) === String(row._id));
     if (!line || String(line.skuCode).trim() !== row.skuCode || Number(line.quantity) < held) {
+      // A Tata partial picklist holds the line's units the same way (dispatched
+      // or scheduled), so the same floor applies — named for what it is.
+      const onPicklists = (row.allocations || []).some((a) => a.source === 'split' && a.status !== 'Cancelled');
       throw Object.assign(
-        new Error(`${row.skuCode} has ${held} unit(s) in inward allocations; it cannot be removed, re-coded or set below ${held}.`),
+        new Error(`${row.skuCode} has ${held} unit(s) ${onPicklists ? 'on partial picklists (dispatched or scheduled)' : 'in inward allocations'}; `
+          + `it cannot be removed, re-coded or set below ${held}.`),
         { status: 400 },
       );
     }

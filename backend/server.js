@@ -182,6 +182,20 @@ onEvent(EVENTS.INDENT_CONVERTED, (payload) => {
   }
 });
 
+/**
+ * Price → desk bridge.
+ *
+ * A price edited in Inventory Master changed what an open quote, a booking's
+ * indent valuation and the desk's totals would read. Booking-desk only (the
+ * wrapper above routes it there): customers are never shown tier prices, and
+ * the payload holds SKU codes, not amounts. A booking that was already priced
+ * keeps its stamped rate (pricing.service.js applyPricing), so this refreshes
+ * what is DISPLAYED — it never reprices anything.
+ */
+onEvent(EVENTS.PRICES_UPDATED, (payload) => {
+  if (payload?.skuCodes?.length) io.emit('pricing:updated', payload);
+});
+
 // Start Application
 const startServer = async () => {
   await connectDatabase();

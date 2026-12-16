@@ -180,7 +180,7 @@ export const assignmentQueue = async ({ skuCodes = null } = {}) => {
       reassignable: movable
         .filter((m) => m.skuCode === sku && !poByBooking.get(m.orderId))
         .flatMap((m) => (m.allocations || [])
-          .filter((a) => (a.status || 'PO Received') === 'PO Received')
+          .filter((a) => a.source !== 'split' && (a.status || 'PO Received') === 'PO Received')
           .map((a) => ({
             orderId: m.orderId,
             lineId: String(m._id),
@@ -317,7 +317,9 @@ export const reassignAllocation = async ({ orderId, lineId, seq, toIndentId, qua
     }
     if (row.skuCode !== target.skuCode) throw fail(400, 'Stock can only move to an indent for the same SKU.');
     const allocation = (row.allocations || []).find((a) => a.seq === Number(seq));
-    if (!allocation || (allocation.status || 'PO Received') !== 'PO Received') {
+    // A Tata partial picklist belongs to its booking's own reservation; it is
+    // never indent stock that can be moved to someone else's indent.
+    if (!allocation || allocation.source === 'split' || (allocation.status || 'PO Received') !== 'PO Received') {
       throw fail(404, 'That allocation is no longer movable.');
     }
     if (allocation.reservationId && allocation.reservationId === target.reservationId) {
@@ -458,6 +460,13 @@ export const cancelInwardAllocation = async ({ orderId, lineId, seq, reason, act
 
     const allocation = (row.allocations || []).find((a) => a.seq === seqNo);
     if (!allocation) throw fail(404, 'Allocation not found.');
+    // A Tata partial picklist is NOT indent stock: its units were never added
+    // to confirmedQty and never came from an indent. Handled here it would
+    // take them off the line and hand them to general stock — units that are
+    // not on the shelf. It has its own cancel (partialPicklist.service.js).
+    if (allocation.source === 'split') {
+      throw fail(409, 'This is a Tata partial picklist, not an inward allocation. Cancel it as a partial picklist — its units stay reserved for this booking.');
+    }
     if (allocation.status === 'Cancelled') throw fail(409, 'This allocation is already cancelled.');
     const stage = allocation.status || 'PO Received';
     if (stage !== 'PO Received') {

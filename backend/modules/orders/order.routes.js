@@ -14,6 +14,10 @@ import {
   updateAllocationBatchStatus,
   getPicklistAccess,
   requestPicklistAccess,
+  getPartialPicklistView,
+  postPartialPicklist,
+  patchPartialPicklist,
+  deletePartialPicklist,
 } from './order.controller.js';
 import { updateBookingItems } from '../sales/sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
@@ -55,6 +59,37 @@ router.put(
   authorize('manage_orders'),
   auditLogger('Update Allocation Status'),
   updateAllocationBatchStatus,
+);
+
+// Tata customers only: carve a booking's own reserved quantity into a partial
+// picklist, dispatched on its own schedule, without releasing the rest. See
+// modules/sales/partialPicklist.service.js. Its own permission, narrower than
+// manage_orders, so a Super Admin can grant exactly this — and it grants ONLY
+// this: moving a picklist to Dispatched/Delivered is the allocation-status
+// route above (manage_orders), cancelling the booking is manage_orders, and
+// stock adjustments are the inventory module's own keys.
+const canGeneratePartialPicklist = authorize('generate_partial_picklist');
+router.get('/booking/:orderId/partial-picklist', protect, canGeneratePartialPicklist, getPartialPicklistView);
+router.post(
+  '/booking/:orderId/partial-picklist',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Generate Partial Picklist'),
+  postPartialPicklist,
+);
+router.patch(
+  '/booking/:orderId/partial-picklist',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Update Partial Picklist'),
+  patchPartialPicklist,
+);
+router.delete(
+  '/booking/:orderId/partial-picklist/:lineId/:seq',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Cancel Partial Picklist'),
+  deletePartialPicklist,
 );
 
 // The customer's own lifecycle timeline. Not behind manage_orders — the

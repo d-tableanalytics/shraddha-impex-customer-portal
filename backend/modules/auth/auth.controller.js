@@ -36,6 +36,7 @@ import {
   OTP_LENGTH,
   OTP_TTL_MS,
   OTP_RESEND_COOLDOWN_MS,
+  isOtpEligible,
 } from '../../utils/loginOtp.js';
 import { createHash } from 'node:crypto';
 import { AUDIT_ACTIONS } from '../../shared/constants/hrms.js';
@@ -276,6 +277,12 @@ export const login = async (req, res, next) => {
  * someone signed in is not an input to what they may do — and must not become
  * one, or there would be two authorisation models to keep in step.
  *
+ * The role IS, however, an input to whether this DOOR is offered at all -
+ * see `isOtpEligible` in utils/loginOtp.js. That is a gate on the method of
+ * sign-in, checked before a code is issued and again before it is honoured; it
+ * is not a second permissions system, because it decides nothing about what an
+ * already-signed-in session may do.
+ *
  * ON DISCLOSURE. These endpoints say "that account does not exist" and "that
  * account is suspended" in the same words the password login has always used.
  * That does tell an outsider whether an address is registered. It is a
@@ -284,6 +291,15 @@ export const login = async (req, res, next) => {
  * portal where accounts are created by an administrator, "contact your
  * administrator" is the only message a locked-out person can act on. If that
  * trade is ever revisited it has to be revisited for both, together.
+ *
+ * THE ONE NEW DISCLOSURE. Since a registered-but-ineligible account answers
+ * differently from a registered-and-eligible one, this surface does say
+ * whether an address belongs to a Sales account specifically. That is judged
+ * worth it for the same reason as the trade above: accounts here are
+ * administrator-provisioned, not self-registered, and the alternative -
+ * answering every non-Sales account exactly like an unregistered one - would
+ * tell every other member of staff their own account "does not exist" the
+ * first time curiosity led them to this door.
  */
 
 /**
@@ -312,6 +328,17 @@ export const requestLoginOtp = async (req, res, next) => {
       return res.status(401).json({
         success: false,
         message: 'User is not registered. Please contact your administrator.',
+      });
+    }
+
+    // Gate the METHOD, before the account's status is even consulted: an
+    // inactive Admin account and an active one are both "not Sales", and
+    // either way nothing should be minted for them.
+    if (!isOtpEligible(user)) {
+      return res.status(403).json({
+        success: false,
+        code: 'OTP_NOT_ELIGIBLE',
+        message: 'Your account requires password authentication. Please sign in using your password.',
       });
     }
 
@@ -438,6 +465,27 @@ export const verifyLoginOtp = async (req, res, next) => {
       return res.status(403).json({
         success: false,
         message: 'Your account is inactive. Please contact your administrator.',
+      });
+    }
+
+    /*
+     * RE-CHECKED, NOT JUST CHECKED.
+     *
+     * Up to ten minutes passed since this code was mailed, which is enough
+     * time for an administrator to move this person off Sales. The code is
+     * already spent above, so a role that no longer qualifies gets nothing for
+     * it - a previously issued code must not go on working for an account it
+     * was never meant to open once eligibility is gone.
+     */
+    if (!isOtpEligible(user)) {
+      await recordAudit(
+        { _id: user._id }, AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+        'Sign-in code spent, but the account is no longer Sales-eligible', req,
+      );
+      return res.status(403).json({
+        success: false,
+        code: 'OTP_NOT_ELIGIBLE',
+        message: 'Your account requires password authentication. Please sign in using your password.',
       });
     }
 

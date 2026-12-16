@@ -228,7 +228,64 @@ export const useSalesStore = create((set, get) => ({
       await ordersApi.updateAllocationBatchStatus(orderId, at, status);
       invalidateBookingData();
       await get().reloadSelected();
+      // A dispatch can complete the booking, which moves it on the desk list.
+      await get().fetchBookings?.();
       return { success: true };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  /** Tata bookings only: what is left to put on a new partial picklist. */
+  getPartialPicklistView: async (orderId) => {
+    try {
+      const data = await ordersApi.getPartialPicklistView(orderId);
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  /** Draw one partial picklist against a Tata booking. */
+  generatePartialPicklist: async (orderId, { lines, requestedDispatchDate, remarks }) => {
+    try {
+      const data = await ordersApi.generatePartialPicklist(orderId, { lines, requestedDispatchDate, remarks });
+      invalidateBookingData();
+      await get().reloadSelected();
+      await get().fetchBookings?.();
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  /** Change one unprocessed partial picklist: quantities, dispatch date, remarks. */
+  updatePartialPicklist: async (orderId, { at, lines, requestedDispatchDate, remarks }) => {
+    try {
+      const data = await ordersApi.updatePartialPicklist(orderId, { at, lines, requestedDispatchDate, remarks });
+      if (data?.changed !== false) {
+        invalidateBookingData();
+        await get().reloadSelected();
+        await get().fetchBookings?.();
+      }
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  /**
+   * Cancel ONE unprocessed partial picklist batch. Unlike cancelInwardAllocation,
+   * no stock moves and no indent is touched — see backend modules/sales/
+   * partialPicklist.service.js for why the two must stay separate.
+   */
+  cancelPartialPicklist: async ({ orderId, lineId, seq, reason }) => {
+    try {
+      const data = await ordersApi.cancelPartialPicklist(orderId, lineId, seq, reason);
+      invalidateBookingData();
+      await get().reloadSelected();
+      await get().fetchBookings?.();
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.response?.data?.message || err.message };
     }

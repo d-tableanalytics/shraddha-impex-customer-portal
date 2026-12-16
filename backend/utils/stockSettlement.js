@@ -37,26 +37,60 @@ export const RESERVED = { stockState: { $in: ['reserved', null] } };
  * them). Each allocation says so, with when, so the allocation records match
  * the stock rather than showing a stage the units will never reach.
  */
-export const releasedAllocations = (row, at) => (
+const SHIPPED = ['Dispatched', 'Delivered'];
+const isShipped = (a) => a.status !== 'Cancelled' && SHIPPED.includes(a.status);
+
+/*
+ * `keepShipped` — a booking delivered in partial picklists (utils/
+ * tataDispatch.js#followsPartialDispatch). Units already Dispatched or
+ * Delivered under a batch have left the building; cancelling the rest of the
+ * booking does not bring them back, so their batches keep the stage they
+ * reached instead of being rewritten as released. Off by default, so every
+ * other booking is unchanged.
+ */
+export const releasedAllocations = (row, at, { keepShipped = false } = {}) => (
   row.allocations?.length
     // One already cancelled on its own keeps the date and reason it has.
-    ? { allocations: row.allocations.map((a) => (a.status === 'Cancelled' ? a : { ...a, status: 'Cancelled', statusAt: at })) }
+    ? {
+      allocations: row.allocations.map((a) => (
+        a.status === 'Cancelled' || (keepShipped && isShipped(a)) ? a : { ...a, status: 'Cancelled', statusAt: at }
+      )),
+    }
     : {}
 );
 
 /**
  * The indents a set of released lines' stock came from, for the audit trail:
  * [{ skuCode, indentNumber, quantity }] — one entry per inward allocation.
+ * With `keepShipped`, batches that had already gone out are not listed: they
+ * were not released.
  */
-export const indentsReleased = (rows) => rows.flatMap((row) => (row.allocations || [])
+export const indentsReleased = (rows, { keepShipped = false } = {}) => rows.flatMap((row) => (row.allocations || [])
   // An allocation cancelled earlier already went back to its indent.
-  .filter((a) => a.status !== 'Cancelled')
+  .filter((a) => a.status !== 'Cancelled' && !(keepShipped && isShipped(a)))
   .map((a) => ({
   skuCode: row.skuCode,
   indentNumber: a.indentNumber || a.reservationId || null,
   allocation: a.seq,
   quantity: a.quantity,
+  ...(a.source === 'split' ? { source: 'split' } : {}),
 })));
+
+const OPEN_INDENT = ['Pending', 'Partially Confirmed'];
+const indentNumberOf = (orderId) => orderId.replace(/^[A-Z]+-/, 'PI-');
+
+/**
+ * Units the booking's own indent (PI-x for BO-x) is still waiting for, across
+ * every SKU — including SKUs the booking has no line for yet.
+ */
+export const openBookingIndentQty = async (orderId, session = null) => {
+  const lines = await Reservation.find(
+    { indentNumber: indentNumberOf(orderId), status: { $in: OPEN_INDENT } },
+    'quantity',
+    session ? { session } : {},
+  ).lean();
+  return lines.reduce((n, l) => n + (Number(l.quantity) || 0), 0);
+};
 
 /**
  * Cancel the booking's open indent (PI-x for BO-x). An indent holds no stock,
@@ -93,8 +127,7 @@ export const closeBookingIndent = async ({
   orderId, reason, session = null, at = new Date(), status = 'Cancelled',
 }) => {
   const opts = session ? { session } : {};
-  const indentNumber = orderId.replace(/^[A-Z]+-/, 'PI-');
-  const open = { indentNumber, status: { $in: ['Pending', 'Partially Confirmed'] } };
+  const open = { indentNumber: indentNumberOf(orderId), status: { $in: OPEN_INDENT } };
   const lines = await Reservation.find(open, 'reservationId indentNumber skuCode quantity', opts).lean();
   if (lines.length) {
     await Reservation.updateMany(
@@ -133,6 +166,12 @@ export const hasPo = (row) => Boolean(row?.poGeneratedAt) || !isPlaceholderPo(ro
  *        'Cancelled' (the default, and what every pre-existing caller gets) for
  *        a decision somebody took; 'Expired' for the seven-day deadline. See
  *        closeBookingIndent.
+ * @param {(row) => number} [args.qtyOf]  How many units of the freshly read
+ *        line this settlement moves. The whole `confirmedQty` by default — what
+ *        every pre-existing caller gets. A booking delivered in partial
+ *        picklists passes what has NOT shipped yet (utils/tataDispatch.js#
+ *        outstandingQty): units already dispatched left inventory at the PO
+ *        and went to the customer, and handing them back would invent stock.
  * @returns {Promise<{ rows: object[], settled: object[], blocked: string|null, indentsClosed: object[] }>}
  *          every line as read, the lines this call settled (possibly none), and
  *          the indent lines it closed.
@@ -140,6 +179,7 @@ export const hasPo = (row) => Boolean(row?.poGeneratedAt) || !isPlaceholderPo(ro
 export const settleBooking = async ({
   orderId, action, session, eligible = () => true, set = () => ({}), ctx = {}, precheck = () => null,
   closeIndent = null, closeIndentAs = 'Cancelled', includeConsumed = false,
+  qtyOf = (row) => row.confirmedQty || 0,
 }) => {
   const opts = session ? { session } : {};
   const rows = await Order.find({ orderId }, null, opts).sort(LINE_ORDER).lean();
@@ -174,7 +214,7 @@ export const settleBooking = async ({
     );
     if (claimed.modifiedCount !== 1) continue;
 
-    const qty = row.confirmedQty || 0;
+    const qty = Math.max(0, Number(qtyOf(row)) || 0);
     // row.brand, not a blind sweep: a SKU code is unique per brand, and
     // settling the wrong brand leaves one holding units forever while the
     // other is debited for goods it never sold. See findProductBySku().
@@ -204,4 +244,6 @@ export const settleBooking = async ({
   return { rows, settled, blocked: null, indentsClosed };
 };
 
-export default { settleBooking, RESERVED, hasPo, releasedAllocations, indentsReleased, closeBookingIndent };
+export default {
+  settleBooking, RESERVED, hasPo, releasedAllocations, indentsReleased, closeBookingIndent, openBookingIndentQty,
+};

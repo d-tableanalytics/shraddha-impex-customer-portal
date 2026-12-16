@@ -251,6 +251,37 @@ const orderSchema = new mongoose.Schema({
       cancelledAt: { type: Date, default: null },
       cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
       cancellationReason: { type: String, default: null },
+      /**
+       * ── WHERE THIS BATCH'S QUANTITY CAME FROM ───────────────────────────
+       *
+       * 'inward' (the default, and every entry that predates this field):
+       * stock that arrived LATER against an open indent and was allocated
+       * onto this line (indentAssignment.service.js) — `confirmedQty` was
+       * INCREASED by the allocation's quantity, and cancelling it releases
+       * the units back to general inventory and reopens the indent.
+       *
+       * 'split': a batch carved out of a line's OWN confirmedQty that was
+       * already fully reserved for the customer at booking time — the Tata
+       * "generate a partial picklist" flow (modules/sales/partialPicklist
+       * .service.js). `confirmedQty` is NOT touched by a split batch; it is
+       * always the full quantity booked. Cancelling a split batch touches no
+       * stock and no indent — the units simply stop being counted against
+       * this batch, which is what makes them eligible for the NEXT picklist
+       * under the same booking rather than general availableForSale (see
+       * eligibleQty() in modules/sales/picklist.service.js, which already
+       * subtracts every live allocation regardless of its source).
+       */
+      source: { type: String, enum: ['inward', 'split'], default: 'inward' },
+      // Set only on a 'split' batch. When the customer asked for these units
+      // to go out, and anything staff noted about the request. Optional on
+      // the schema — generatePartialPicklist() is what actually requires it.
+      requestedDispatchDate: { type: Date, default: null },
+      remarks: { type: String, default: null },
+      // Set only on a 'split' batch: who drew the partial picklist. Its
+      // creation time is `at`; its reference is derived (picklistReference
+      // in utils/tataDispatch.js) so it can never collide.
+      createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdByName: { type: String, default: null },
     }],
     default: undefined,
   },

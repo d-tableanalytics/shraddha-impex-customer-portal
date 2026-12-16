@@ -1,8 +1,8 @@
 import Order from '../../models/Order.js';
 import User from '../../models/User.js';
 import AuditLog from '../../models/AuditLog.js';
-import { sendEmail } from '../../utils/mailer.js';
-import { bookingCc } from '../../utils/bookingRecipients.js';
+import { creatorEmails, creatorEmailsForIndents } from '../../utils/bookingRecipients.js';
+import { sendBookingCancellationMail } from '../../utils/bookingCancellationMail.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { isPoGenerated, PO_DEADLINE_DAYS } from '../../utils/bookingLock.js';
 import { runInTransaction } from '../../utils/transaction.js';
@@ -54,40 +54,6 @@ const logSystemEvent = async (action, remarks, meta = null) => {
   } catch (error) {
     console.error('[PO settlement audit error]', error);
   }
-};
-
-const cancellationEmail = ({ customerName, orderId, lines, bookingDate }) => {
-  const cell = 'padding: 7px 12px; border-bottom: 1px solid #eee; font-size: 13px;';
-  const head = 'padding: 7px 12px; background: #f4f6f8; color: #555; text-align: left; font-size: 12px; text-transform: uppercase; border-bottom: 2px solid #e3e7eb;';
-  const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  const rows = lines.map((l) => `
-    <tr>
-      <td style="${cell}"><strong>${esc(l.skuCode)}</strong></td>
-      <td style="${cell} text-align: right;">${l.confirmedQty} pcs</td>
-    </tr>`).join('');
-
-  return `
-    <p>Hi ${esc(customerName)},</p>
-    <p>Your booking <strong>${esc(orderId)}</strong> has been
-       <strong>automatically cancelled</strong> because no PO was raised against it
-       within ${PO_DEADLINE_DAYS} days of the booking date
-       (${new Date(bookingDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}).</p>
-
-    <table style="border-collapse: collapse; margin: 16px 0; width: 100%;">
-      <thead>
-        <tr>
-          <th style="${head}">SKU</th>
-          <th style="${head} text-align: right;">Quantity Released</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
-
-    <p>The reserved quantities have been returned to available stock. You are welcome
-       to place a fresh booking for anything you still need.</p>
-    <p>Thank you.</p>
-  `;
 };
 
 /**
@@ -201,6 +167,27 @@ const expireStandaloneBookings = async ({ dryRun }) => {
           + 'It was waiting for stock, so nothing had been reserved against it.',
         type: 'order',
       });
+
+      // This kind of booking never had an email of its own at all — it holds no
+      // stock, so it never passed through the order-backed cancellation email
+      // below either. The in-app bell above is not something a customer who is
+      // not logged in will ever see, which is exactly the gap this closes.
+      const customer = await User.findById(customerId).lean();
+      if (customer) {
+        await sendBookingCancellationMail({
+          customer,
+          orderId,
+          status: 'Expired',
+          reason: `No PO was raised within ${PO_DEADLINE_DAYS} days of the booking date`,
+          automatic: true,
+          lines: closed.map((i) => ({ skuCode: i.skuCode, quantity: i.quantity })),
+          // No stock was ever held against an indent-only booking — see the
+          // audit entry above, which says the same thing for the same reason.
+          stockReturned: false,
+          endedAt: new Date(),
+          extraCc: await creatorEmailsForIndents(open),
+        }).catch((e) => console.error('[poSettlement] standalone email error', e));
+      }
     }
     notifyAdmins({
       title: 'Indent-only Booking Expired (No PO)',
@@ -386,21 +373,26 @@ const settleOnce = async ({ dryRun = false } = {}) => {
           type: 'order',
         });
 
-        const to = customer?.email || lines[0].emailId;
-        if (to && customer?.preferences?.emailNotifications !== false) {
-          await sendEmail(
-            to,
-            `Booking ${orderId} auto-cancelled — no PO raised`,
-            cancellationEmail({
-              customerName: customer?.user || customer?.company || lines[0].company || 'Customer',
-              orderId,
-              lines,
-              bookingDate: bookingDateOf(lines[0]),
-            }),
-            // Copied to the staff member who placed the booking, if the desk did.
-            { cc: bookingCc(customer, lines) },
-          ).catch((e) => console.error('[poSettlement] email error', e));
-        }
+        // Falls back to the row's own stamped address when the account carries
+        // none — same fallback the old inline sender used, kept so a booking
+        // placed for a customer with no email on file still reaches someone.
+        const mailCustomer = {
+          ...(customer || {}),
+          email: customer?.email || lines[0].emailId,
+          user: customer?.user || customer?.company || lines[0].company,
+        };
+        await sendBookingCancellationMail({
+          customer: mailCustomer,
+          orderId,
+          status: 'Cancelled',
+          reason: `No PO was raised within ${PO_DEADLINE_DAYS} days of the booking date`,
+          automatic: true,
+          lines: lines.map((l) => ({ skuCode: l.skuCode, quantity: l.confirmedQty })),
+          stockReturned: true,
+          endedAt: now,
+          // Copied to the staff member who placed the booking, if the desk did.
+          extraCc: creatorEmails(lines),
+        }).catch((e) => console.error('[poSettlement] email error', e));
       }
 
       result.cancelled.push({ orderId, units, lines: lines.map((l) => ({ skuCode: l.skuCode, qty: l.confirmedQty })) });

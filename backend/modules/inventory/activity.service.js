@@ -638,9 +638,16 @@ export const originalBookingSplit = (line) => {
   const confirmedNow = line.confirmedQty ?? 0;
   const pendingNow = line.pendingQty ?? 0;
 
-  const live = (line.allocations || []).filter((a) => a?.status !== 'Cancelled');
+  /*
+   * INWARD ALLOCATIONS ONLY. A Tata partial picklist (`source: 'split'`) is a
+   * piece of the line's OWN confirmed quantity scheduled for dispatch; it
+   * moved nothing into `confirmedQty`, so subtracting it would report units
+   * booked from stock on day one as "to indent" and "allocated later".
+   */
+  const inward = (line.allocations || []).filter((a) => a?.source !== 'split');
+  const live = inward.filter((a) => a?.status !== 'Cancelled');
   const allocated = live.reduce((n, a) => n + (a.quantity || 0), 0);
-  const cancelledAllocations = (line.allocations || []).length - live.length;
+  const cancelledAllocations = inward.length - live.length;
 
   // Clamped at zero: a line amended downwards can leave `confirmedQty` below
   // what was allocated, and a negative "originally confirmed" is not a fact
@@ -1065,6 +1072,12 @@ const AUDIT_ACTIONS = Object.freeze({
   'Oversold Exception Resolved': { label: 'Oversold exception resolved', module: 'Stock count' },
   'Stock Count Submitted': { label: 'Stock count submitted', module: 'Stock count' },
   'Inventory Import Confirmed': { label: 'Inventory import confirmed', module: 'Import' },
+  // Tata partial dispatch. None of these moves stock — the units left at the
+  // PO — so they are recorded actions on the SKU's history, never movements.
+  'Partial Picklist Generated': { label: 'Tata partial picklist generated', module: 'Tata partial dispatch' },
+  'Partial Picklist Updated': { label: 'Tata partial picklist changed', module: 'Tata partial dispatch' },
+  'Partial Picklist Cancelled': { label: 'Tata partial picklist cancelled', module: 'Tata partial dispatch' },
+  'Partial Picklist Status Updated': { label: 'Tata partial picklist status changed', module: 'Tata partial dispatch' },
 });
 
 /**

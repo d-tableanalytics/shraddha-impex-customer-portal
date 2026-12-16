@@ -59,16 +59,19 @@ export const currentBoxNumbers = async (rows) =>
  * @returns {Promise<{ boxNumbers: Map, msilCodes: Map }>}
  */
 export const currentProductFacts = async (rows) => {
-  const empty = { boxNumbers: new Map(), msilCodes: new Map() };
+  const empty = { boxNumbers: new Map(), msilCodes: new Map(), productNames: new Map() };
   const skus = [...new Set((rows || []).map((r) => r.skuCode).filter(Boolean))];
   if (skus.length === 0) return empty;
   const products = await Product.find(
     { skuCode: { $in: skus } },
-    'skuCode brand boxNo msilCode',
+    'skuCode brand boxNo msilCode description',
   ).lean();
   return {
     boxNumbers: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.boxNo || null])),
     msilCodes: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.msilCode || null])),
+    // The product master's name, for screens that list a line by name (the
+    // partial-picklist dialog). Same document, same query.
+    productNames: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.description || null])),
   };
 };
 
@@ -203,6 +206,8 @@ export const shapeBooking = (
     // Current MSIL codes, from currentProductFacts(). Empty (the default) falls
     // back to each row's stamped value, which is the pre-existing behaviour.
     msilCodes = new Map(),
+    // Product names, from currentProductFacts(). Absent: null names.
+    productNames = new Map(),
   } = {},
 ) => {
   const first = rows[0];
@@ -392,6 +397,7 @@ export const shapeBooking = (
         return boxNumbers.has(key) ? boxNumbers.get(key) : (r.boxNo || null);
       })(),
       brand: r.brand,
+      productName: productNames.get(boxKey(r.skuCode, r.brand)) || null,
       category: r.category || null,
       bookedQty: r.bookedQty || 0,
       confirmedQty: r.confirmedQty || 0,
@@ -424,6 +430,15 @@ export const shapeBooking = (
         statusAt: a.statusAt || null,
         cancelledAt: a.cancelledAt || null,
         cancellationReason: a.cancellationReason || null,
+        // 'split': a Tata partial picklist carved from this line's own
+        // confirmedQty, not stock that arrived later — see
+        // modules/sales/partialPicklist.service.js. Absent on every entry
+        // written before this field; the frontend treats that as 'inward'.
+        source: a.source || 'inward',
+        requestedDispatchDate: a.requestedDispatchDate || null,
+        remarks: a.remarks || null,
+        // Who drew a partial picklist (its creation time is `at`).
+        createdByName: a.createdByName || null,
       })),
       // The rate this customer was given for this line and what it comes to.
       // Present only when the viewer may see pricing; absent, not zeroed, so a

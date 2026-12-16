@@ -1,5 +1,6 @@
 import { asPrice, lineAmount, labelForPriceType, withGstParts } from "../constants/pricing";
 import { isMsilCustomer } from "./moq";
+import { picklistReference } from "./tataDispatch";
 
 /**
  * The picklist / PO document, as one shape.
@@ -351,14 +352,37 @@ const batchLines = (batch) => {
   }));
 };
 
+// 'split' batches (Tata partial picklists) print as "Partial Dispatch N";
+// every other batch keeps the original "Inward allocation N" — see
+// utils/allocationBatches.js, which is where `batch.kind` comes from.
+const allocationLabelFor = (batch) => (batch.kind === "split" ? `Partial Dispatch ${batch.number}` : `Inward allocation ${batch.number}`);
+
+// The day a partial picklist is to go out — printed on its paper so the
+// warehouse works to the batch's own date, not the booking's. Null for an
+// inward allocation, which has no date of its own.
+// A partial picklist also carries its unique reference. The internal copy
+// adds its remarks / delivery instructions and who drew it and when; the
+// customer's copy does not.
+const batchFields = (batch, orderId, { internal = false } = {}) => {
+  const split = batch.kind === "split";
+  return {
+    allocationLabel: allocationLabelFor(batch),
+    requestedDispatchDate: split ? batch.requestedDispatchDate || null : null,
+    picklistReference: split ? picklistReference(orderId, batch.number) : null,
+    picklistRemarks: split && internal ? batch.remarks || null : null,
+    picklistCreatedBy: split && internal ? batch.createdByName || null : null,
+    picklistCreatedAt: split && internal ? batch.at || null : null,
+  };
+};
+
 export const allocationPicklistFromSalesBooking = (booking, batch, opts) => {
   const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
-  return doc && { ...doc, allocationLabel: `Inward allocation ${batch.number}` };
+  return doc && { ...doc, ...batchFields(batch, booking.orderId, { internal: true }) };
 };
 
 export const allocationPicklistFromCustomerOrder = (order, batch) => {
   const doc = picklistFromCustomerOrder({ ...order, lineItems: batchLines(batch), items: [], value: null });
-  return doc && { ...doc, allocationLabel: `Inward allocation ${batch.number}` };
+  return doc && { ...doc, ...batchFields(batch, order.orderNumber ?? order.orderId) };
 };
 
 export default {

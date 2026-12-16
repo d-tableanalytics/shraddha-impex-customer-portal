@@ -10,7 +10,7 @@ import { io } from '../../server.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { allowedBrandModels, allBrandModels, canAccessBrand, brandFilter } from '../../utils/brandAccess.js';
 import {
-  isBookingLocked, canOverrideLock, expiryState, EXPIRED_BOOKING_MESSAGE,
+  isBookingLocked, canOverrideLock, expiryState, EXPIRED_BOOKING_MESSAGE, isPlaceholderPo,
 } from '../../utils/bookingLock.js';
 import { hasPermission, PERMISSIONS, isSuperAdmin} from '../../middlewares/rbac.js';
 // Whose bookings a reader gets. Separate question from what they may DO — see utils/dataScope.js.
@@ -37,11 +37,21 @@ import {
   resendStatusMail,
 } from './bookingStatus.service.js';
 import { bookingStatusOf, stageLabel, stageIndex } from '../../utils/bookingLifecycle.js';
+import { sendBookingCancellationMail } from '../../utils/bookingCancellationMail.js';
+import { creatorEmails } from '../../utils/bookingRecipients.js';
+import { announceIndentOnlyBookingEnd } from '../../utils/bookingEndNotice.js';
 import User from '../../models/User.js';
 import { QTY_EDIT_ACTIONS } from '../sales/sales.controller.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
 import { stampCurrentMsil, currentMsilCodes, resolveMsil } from '../../utils/msilResolver.js';
 import { accessForBooking, requestAccess } from '../sales/picklistAccess.service.js';
+import {
+  afterBatchStatusChange, partialPicklistView, generatePartialPicklist, cancelPartialPicklist,
+  updatePartialPicklist, completeIfFullyShipped,
+} from '../sales/partialPicklist.service.js';
+import {
+  followsPartialDispatch, outstandingQty, shippedQty, batchNumbers, picklistReference,
+} from '../../utils/tataDispatch.js';
 
 // Pass `user` to restrict the lookup to that user's permitted brands, so a
 // product they cannot access resolves to null instead of being orderable by id.
@@ -860,7 +870,9 @@ export const cancelBooking = async (req, res, next) => {
     const orderNumber = req.params.orderId;
     const rows = await Order.find({ orderId: orderNumber }).sort(LINE_ORDER);
     if (!rows.length) {
-      return res.status(404).json({ success: false, message: 'Booking not found.' });
+      // No order rows can still be a booking: an INDENT-ONLY one, where stock
+      // covered nothing and the whole booking is its indent.
+      return cancelIndentOnlyBooking(req, res, orderNumber);
     }
 
     // Staff only: admins and anyone holding manage_orders cancel on a
@@ -898,6 +910,24 @@ export const cancelBooking = async (req, res, next) => {
     const reason = String(req.body?.reason || '').trim().slice(0, 300);
     const byName = isOwner ? 'the customer' : `${req.user.name || req.user.email || 'staff'}`;
 
+    /*
+     * A BOOKING DELIVERED IN PARTIAL PICKLISTS GIVES BACK ONLY WHAT HAS NOT SHIPPED.
+     *
+     * Units already Dispatched or Delivered under a Tata partial picklist left
+     * inventory at the PO and are with the customer. Releasing the whole
+     * confirmedQty would put them back on the shelf — stock that does not
+     * exist — and rewrite their batches as released. So for such a booking
+     * each line returns only its outstanding units (utils/tataDispatch.js), a
+     * line with nothing outstanding is left exactly as it is, and the shipped
+     * batches keep the stage they reached. Every other booking is unchanged.
+     */
+    const customer = await User.findById(
+      rows[0].user,
+      'customerCategory email user name company preferences bookingCcEmails',
+    ).lean();
+    const partial = followsPartialDispatch(rows, customer);
+    const releaseQtyOf = (row) => (partial ? outstandingQty(row, 'Dispatched') : (row.confirmedQty || 0));
+
     // Release and cancel in one transaction that re-reads the booking: a second
     // cancel, the 7-day job or a PO raised in the same moment cannot also act
     // on these lines. See utils/stockSettlement.js.
@@ -908,6 +938,11 @@ export const cancelBooking = async (req, res, next) => {
         session,
         // A PO no longer stops a cancellation: consumed lines come back too.
         includeConsumed: true,
+        ...(partial ? {
+          // Read on the line as re-read inside the transaction.
+          eligible: (row) => outstandingQty(row, 'Dispatched') > 0,
+          qtyOf: (row) => outstandingQty(row, 'Dispatched'),
+        } : {}),
         // Its open indent goes with it: a cancelled booking's remainder must not
         // be booked later for a customer who no longer wants it.
         closeIndent: `Booking ${orderNumber} cancelled by ${byName}${reason ? ` — ${reason}` : ''}`,
@@ -925,7 +960,7 @@ export const cancelBooking = async (req, res, next) => {
           status: 'Cancelled',
           cancelledAt: now,
           cancellationReason: reason || null,
-          ...releasedAllocations(row, now),
+          ...releasedAllocations(row, now, { keepShipped: partial }),
         }),
         ctx: {
           workflow: 'booking-cancel',
@@ -949,7 +984,9 @@ export const cancelBooking = async (req, res, next) => {
         success: false,
         message: current.every((r) => r.status === 'Cancelled')
           ? `Booking ${orderNumber} is already cancelled.`
-          : 'This booking holds no reserved stock, so there is nothing to cancel.',
+          : partial
+            ? 'Every unit of this booking has already been dispatched, so there is nothing left to cancel.'
+            : 'This booking holds no reserved stock, so there is nothing to cancel.',
       });
     }
 
@@ -968,36 +1005,47 @@ export const cancelBooking = async (req, res, next) => {
      * master may have changed months ago. A response is an operational view,
      * not a record, and operational views show the current code.
      */
+    // `settled` holds each line as read BEFORE this cancellation wrote it, so
+    // releaseQtyOf answers what was actually moved.
     const releasedAtTheTime = settled.map((row) => ({
-      skuCode: row.skuCode, quantity: row.confirmedQty || 0, msilCode: row.msilCode,
+      skuCode: row.skuCode, quantity: releaseQtyOf(row), msilCode: row.msilCode,
+      ...(partial ? { dispatched: shippedQty(row) } : {}),
     }));
     const msilNow = await currentMsilCodes(settled);
     const released = settled.map((row) => ({
       skuCode: row.skuCode,
-      quantity: row.confirmedQty || 0,
+      quantity: releaseQtyOf(row),
       msilCode: resolveMsil(msilNow, row),
     }));
-    const releasedSkus = new Set(settled.map((row) => row.skuCode));
+    const releasedSkus = new Set(released.filter((l) => l.quantity > 0).map((l) => l.skuCode));
 
     const units = released.reduce((n, l) => n + l.quantity, 0);
+    // Already gone out under partial picklists, and staying that way.
+    const keptDispatched = partial
+      ? current.filter((row) => row.status !== 'Cancelled').reduce((n, row) => n + shippedQty(row), 0)
+      : 0;
+    const keptNote = keptDispatched
+      ? ` ${keptDispatched} unit(s) already dispatched under partial picklists stay recorded as dispatched.`
+      : '';
 
     await recordAudit(
       req.user,
       'Booking Cancelled',
-      `Booking ${orderNumber} cancelled by ${byName}. ${units} unit(s) released back to stock.`
+      `Booking ${orderNumber} cancelled by ${byName}. ${units} unit(s) released back to stock.${keptNote}`
         + (reason ? ` Reason: ${reason}` : ''),
       req,
       {
         meta: {
           orderId: orderNumber,
           units,
+          ...(partial ? { dispatchedKept: keptDispatched } : {}),
           // The stamped copy — see the note where these two are built.
           lines: releasedAtTheTime,
           // The stock-release record: why, when, and which indents the released
           // units had been allocated from (inward allocations on these lines).
           reason: reason || `Cancelled by ${byName}`,
           releasedAt: now,
-          indents: indentsReleased(settled),
+          indents: indentsReleased(settled, { keepShipped: partial }),
           // The booking's open indent, closed with it (no stock to release).
           indentsClosed: indentsClosed.map((i) => ({ skuCode: i.skuCode, indentNumber: i.indentNumber, quantity: i.quantity })),
         },
@@ -1015,7 +1063,8 @@ export const cancelBooking = async (req, res, next) => {
       previousStatus: statusBeforeCancel,
       rows,
       actor: req.user,
-      remarks: `Cancelled by ${byName}${reason ? ` — ${reason}` : ''}`,
+      remarks: `Cancelled by ${byName}${reason ? ` — ${reason}` : ''}`
+        + (keptDispatched ? ` (${units} outstanding unit(s) released; ${keptDispatched} already dispatched kept)` : ''),
       changedAt: now,
     });
 
@@ -1031,6 +1080,25 @@ export const cancelBooking = async (req, res, next) => {
       type: 'order',
     });
 
+    // The in-app bell above reaches only a customer who is logged in right now;
+    // this is the record that reaches them regardless, the same way the 7-day
+    // auto-cancel job's own mail does (utils/bookingCancellationMail.js).
+    if (customer) {
+      await sendBookingCancellationMail({
+        customer,
+        orderId: orderNumber,
+        status: 'Cancelled',
+        reason: reason || `Cancelled by ${byName}`,
+        automatic: false,
+        lines: released.filter((l) => l.quantity > 0),
+        stockReturned: units > 0,
+        endedAt: now,
+        // The staff member who placed the booking for the customer, if the
+        // desk did — stamped on the rows themselves (utils/bookingRecipients.js).
+        extraCc: creatorEmails(rows),
+      }).catch((e) => console.error('[cancelBooking] email error', e));
+    }
+
     io.emit('booking-cancelled', { orderId: orderNumber });
 
     // The units are back on the shelf, so anyone still waiting on them may now
@@ -1042,14 +1110,127 @@ export const cancelBooking = async (req, res, next) => {
       autoBooked = await processAvailableIndents([...releasedSkus]);
     }
 
+    // Lines that had already gone out in full were left live; with the rest
+    // cancelled they may be all that remains, and that remainder is complete.
+    let completedAs = null;
+    if (partial) completedAs = await completeIfFullyShipped({ orderId: orderNumber, req });
+
     res.status(200).json({
       success: true,
-      message: `Booking ${orderNumber} cancelled. ${units} unit(s) released back to stock.`,
-      data: { orderId: orderNumber, units, lines: released, autoBooked },
+      message: `Booking ${orderNumber} cancelled. ${units} unit(s) released back to stock.${keptNote}`,
+      data: {
+        orderId: orderNumber, units, lines: released, autoBooked,
+        ...(partial ? { dispatchedKept: keptDispatched, completedAs } : {}),
+      },
     });
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * Cancel an INDENT-ONLY booking: one with no order rows, whose every line is
+ * an indent (PI-x for BO-x). The Sales Desk lists these and offers Cancel
+ * booking on them, but this endpoint only ever looked for order rows and
+ * answered 404, so they could not be cancelled at all.
+ *
+ * Same rules as an order-backed cancel: staff only, a closed booking answers
+ * 409. An indent holds no stock, so nothing is released and no ledger movement
+ * is written — the open lines are closed 'Cancelled' with the reason, through
+ * the same closeBookingIndent an order-backed cancel and the 7-day job use,
+ * and the booking then reads Cancelled on the desk and in Booking History
+ * (standaloneBookings derives its status from its indent).
+ *
+ * The mail goes through announceIndentOnlyBookingEnd, whose one-shot claim is
+ * shared with the per-line indent cancel — so however the last line closes,
+ * the booking is announced once.
+ */
+const cancelIndentOnlyBooking = async (req, res, orderNumber) => {
+  const indentNumber = String(orderNumber).replace(/^BO-/, 'PI-');
+  const lines = indentNumber === orderNumber
+    ? []
+    : await Reservation.find({ indentNumber }, 'customerId status skuCode quantity').lean();
+  if (!lines.length) {
+    return res.status(404).json({ success: false, message: 'Booking not found.' });
+  }
+
+  const customerId = lines[0].customerId;
+  const isOwner = String(customerId) === String(req.user._id);
+  const canActForOthers = isSuperAdmin(req.user) || hasPermission(req.user, PERMISSIONS.MANAGE_ORDERS);
+  if (!canActForOthers) {
+    return res.status(403).json({
+      success: false,
+      message: isOwner
+        ? 'Bookings cannot be cancelled from the portal. Please contact support@shraddhaimpex.net with your Booking ID.'
+        : 'This booking belongs to another customer.',
+    });
+  }
+
+  const now = new Date();
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  const byName = `${req.user.name || req.user.email || 'staff'}`;
+
+  const closed = await closeBookingIndent({
+    orderId: orderNumber,
+    reason: `Booking ${orderNumber} cancelled by ${byName}${reason ? ` — ${reason}` : ''}`,
+    status: 'Cancelled',
+    at: now,
+  });
+  if (!closed.length) {
+    const state = lines.every((l) => l.status === 'Expired') ? 'expired' : 'already cancelled';
+    return res.status(409).json({
+      success: false,
+      message: `Booking ${orderNumber} is ${state} — its indent has nothing left open.`,
+    });
+  }
+
+  const units = closed.reduce((n, l) => n + (l.quantity || 0), 0);
+  await recordAudit(
+    req.user,
+    'Booking Cancelled',
+    `Indent-only booking ${orderNumber} cancelled by ${byName}. ${closed.length} indent line(s) `
+      + `(${units} unit(s)) closed; no stock was held, so none was released.`
+      + (reason ? ` Reason: ${reason}` : ''),
+    req,
+    {
+      meta: {
+        orderId: orderNumber,
+        standaloneIndent: true,
+        units: 0,
+        stockReleased: 0,
+        reason: reason || `Cancelled by ${byName}`,
+        releasedAt: now,
+        indentsClosed: closed.map((i) => ({ skuCode: i.skuCode, indentNumber: i.indentNumber, quantity: i.quantity })),
+      },
+    },
+  );
+
+  notifyUser(customerId, {
+    title: 'Booking cancelled',
+    message: `Booking ${orderNumber} has been cancelled. It was waiting for stock, so nothing had been reserved against it.`,
+    type: 'order',
+  });
+  notifyAdmins({
+    title: 'Booking Cancelled',
+    message: `Indent-only booking ${orderNumber} cancelled by ${byName} — ${closed.length} indent line(s) closed. No stock was held.`,
+    type: 'order',
+  });
+
+  await announceIndentOnlyBookingEnd({ indentNumber, reason: reason || `Cancelled by ${byName}` });
+
+  io.emit('booking-cancelled', { orderId: orderNumber });
+
+  return res.status(200).json({
+    success: true,
+    message: `Booking ${orderNumber} cancelled. Its indent (${units} unit(s) awaited) has been closed; no stock was held.`,
+    data: {
+      orderId: orderNumber,
+      units: 0,
+      lines: [],
+      standaloneIndent: true,
+      indentsClosed: closed.map((i) => ({ skuCode: i.skuCode, indentNumber: i.indentNumber, quantity: i.quantity })),
+    },
+  });
 };
 
 /**
@@ -1067,6 +1248,20 @@ export const cancelBooking = async (req, res, next) => {
  * own statuses do not move.
  *
  * Staff only, behind the same permission as the booking's own status.
+ *
+ * Also moves a Tata PARTIAL PICKLIST (a 'split' batch) — the same record shape,
+ * told apart by `source`. Two rules hold for both kinds:
+ *
+ *   - REPEATING A STAGE IS A NO-OP. An entry already at the requested stage is
+ *     not rewritten, so a double click cannot overwrite WHEN the goods actually
+ *     went out, and no second audit entry is written.
+ *   - THE AUDIT NAMES THE BATCH as the screen does ("Partial Dispatch 2",
+ *     "Inward allocation 1"), with the PO, and each SKU's stage before and after.
+ *
+ * And one for a partial picklist only: IT MOVES FORWARD. Its units left
+ * inventory at the PO; once a batch has been picked or dispatched, the booking
+ * may already have completed on the strength of it, and walking it back would
+ * leave a booking marked Dispatched with units still on the shelf.
  */
 export const updateAllocationBatchStatus = async (req, res, next) => {
   try {
@@ -1080,6 +1275,37 @@ export const updateAllocationBatchStatus = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Allocation not found.' });
     }
 
+    const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
+    const entries = rows
+      .filter((r) => r.status !== 'Cancelled')
+      .flatMap((r) => (r.allocations || [])
+        .filter((a) => a.status !== 'Cancelled' && a.at && new Date(a.at).getTime() === at.getTime())
+        .map((a) => ({ row: r, a })));
+    if (!entries.length) {
+      return res.status(404).json({ success: false, message: 'Allocation not found.' });
+    }
+    const kind = entries.every(({ a }) => a.source === 'split') ? 'split' : 'inward';
+    const number = batchNumbers(rows, kind).get(at.getTime()) ?? null;
+    const label = kind === 'split' ? `Partial Dispatch ${number}` : `Inward allocation ${number}`;
+    const stageOfEntry = (a) => a.status || 'PO Received';
+
+    if (entries.every(({ a }) => stageOfEntry(a) === status)) {
+      return res.status(200).json({
+        success: true,
+        data: { at, status, lines: 0, changed: false },
+        message: `${label} is already at "${stageLabel(status)}".`,
+      });
+    }
+    if (kind === 'split') {
+      const ahead = entries.find(({ a }) => stageIndex(stageOfEntry(a)) > stageIndex(status));
+      if (ahead) {
+        return res.status(409).json({
+          success: false,
+          message: `${label} is already at "${stageLabel(stageOfEntry(ahead.a))}". A partial picklist only moves forward.`,
+        });
+      }
+    }
+
     const now = new Date();
     const result = await Order.updateMany(
       { orderId, status: { $ne: 'Cancelled' }, 'allocations.at': at },
@@ -1090,21 +1316,152 @@ export const updateAllocationBatchStatus = async (req, res, next) => {
           'allocations.$[batch].statusBy': req.user._id,
         },
       },
-      { arrayFilters: [{ 'batch.at': at, 'batch.status': { $ne: 'Cancelled' } }] },
+      { arrayFilters: [{ 'batch.at': at, 'batch.status': { $nin: ['Cancelled', status] } }] },
     );
     if (!result.matchedCount) {
       return res.status(404).json({ success: false, message: 'Allocation not found.' });
     }
+    // A twin request moved it first; it has already written the audit entry.
+    if (!result.modifiedCount) {
+      return res.status(200).json({ success: true, data: { at, status, lines: 0, changed: false } });
+    }
 
+    const moved = entries.filter(({ a }) => stageOfEntry(a) !== status);
+    const poNumber = rows.map((r) => r.poNumber).find((p) => !isPlaceholderPo(p)) || null;
+    const fromStages = [...new Set(moved.map(({ a }) => stageOfEntry(a)))];
     await recordAudit(
       req.user,
-      'Allocation Status Updated',
-      `${orderId} inward allocation of ${at.toISOString()} (${result.modifiedCount} line(s)) → ${status}.`,
+      // Its own action for a Tata partial picklist, so the audit trail and the
+      // Activity Log never file a dispatch of reserved units as indent stock.
+      kind === 'split' ? 'Partial Picklist Status Updated' : 'Allocation Status Updated',
+      `${label} on ${orderId}${poNumber ? ` (PO ${poNumber})` : ''} → ${stageLabel(status)}: `
+        + `${moved.map(({ row, a }) => `${row.skuCode} x${a.quantity} (was ${stageLabel(stageOfEntry(a))})`).join(', ')}.`,
       req,
-      { meta: { orderId, at, status, lines: result.modifiedCount } },
+      {
+        meta: {
+          orderId,
+          at,
+          status,
+          kind,
+          batch: number,
+          reference: kind === 'split' ? picklistReference(orderId, number) : null,
+          poNumber,
+          lines: result.modifiedCount,
+          units: moved.reduce((n, { a }) => n + (a.quantity || 0), 0),
+          previousStatus: fromStages.length === 1 ? fromStages[0] : null,
+          newStatus: status,
+          skuCodes: [...new Set(moved.map(({ row }) => row.skuCode))],
+          entries: moved.map(({ row, a }) => ({
+            lineId: String(row._id), skuCode: row.skuCode, seq: a.seq, quantity: a.quantity, from: stageOfEntry(a), to: status,
+          })),
+        },
+      },
     );
-    res.status(200).json({ success: true, data: { at, status, lines: result.modifiedCount } });
+
+    // A Tata split batch reaching Dispatched/Delivered may be the last piece
+    // of the booking still outstanding; a no-op for every other batch and
+    // every other customer type. See partialPicklist.service.js.
+    await afterBatchStatusChange({ orderId, status, req });
+
+    res.status(200).json({ success: true, data: { at, status, lines: result.modifiedCount, changed: true } });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /orders/booking/:orderId/partial-picklist
+ *
+ * Tata bookings only. What is left to put on a new partial picklist, per SKU
+ * line, plus what is already dispatched or mid-flight.
+ */
+/*
+ * Partial picklists are desk work on the business's bookings. The permission
+ * says WHAT may be done; this says it is never done from an account confined
+ * to its own records (a customer), whatever a role editor ticks — the same
+ * fence utils/dataScope.js draws for every other staff-only reader.
+ */
+const staffScopeRefusal = (req, res) => (seesAllRecords(req.user)
+  ? null
+  : res.status(403).json({ success: false, message: 'Partial picklists are managed by staff only.' }));
+
+export const getPartialPicklistView = async (req, res, next) => {
+  try {
+    if (staffScopeRefusal(req, res)) return undefined;
+    const data = await partialPicklistView(req.params.orderId);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    next(error);
+  }
+};
+
+/**
+ * POST /orders/booking/:orderId/partial-picklist
+ * Body: { lines: [{ lineId, quantity }], requestedDispatchDate, remarks }
+ *
+ * Draw one partial picklist against a Tata booking — see
+ * modules/sales/partialPicklist.service.js.
+ */
+export const postPartialPicklist = async (req, res, next) => {
+  try {
+    if (staffScopeRefusal(req, res)) return undefined;
+    const { lines, requestedDispatchDate, remarks } = req.body || {};
+    const result = await generatePartialPicklist({
+      orderId: req.params.orderId, lines, requestedDispatchDate, remarks, actor: req.user, req,
+    });
+    io.emit('order-updated', { orderId: req.params.orderId });
+    res.status(201).json({ success: true, data: result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    next(error);
+  }
+};
+
+/**
+ * DELETE /orders/booking/:orderId/partial-picklist/:lineId/:seq
+ * Body: { reason }
+ *
+ * Cancel an UNPROCESSED partial picklist batch — see
+ * modules/sales/partialPicklist.service.js.
+ */
+export const deletePartialPicklist = async (req, res, next) => {
+  try {
+    if (staffScopeRefusal(req, res)) return undefined;
+    const result = await cancelPartialPicklist({
+      orderId: req.params.orderId,
+      lineId: req.params.lineId,
+      seq: req.params.seq,
+      reason: req.body?.reason,
+      actor: req.user,
+      req,
+    });
+    io.emit('order-updated', { orderId: req.params.orderId });
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    next(error);
+  }
+};
+
+/**
+ * PATCH /orders/booking/:orderId/partial-picklist
+ * Body: { at, lines?: [{ lineId, quantity }], requestedDispatchDate?, remarks? }
+ *
+ * Change an UNPROCESSED partial picklist — see
+ * modules/sales/partialPicklist.service.js#updatePartialPicklist.
+ */
+export const patchPartialPicklist = async (req, res, next) => {
+  try {
+    if (staffScopeRefusal(req, res)) return undefined;
+    const { at, lines, requestedDispatchDate, remarks } = req.body || {};
+    const result = await updatePartialPicklist({
+      orderId: req.params.orderId, at, lines, requestedDispatchDate, remarks, actor: req.user, req,
+    });
+    if (result.changed) io.emit('order-updated', { orderId: req.params.orderId });
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     next(error);
   }
 };

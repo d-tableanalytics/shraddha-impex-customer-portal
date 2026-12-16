@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2 } from "lucide-react";
+import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2, Truck } from "lucide-react";
 import { SearchInput } from "../../components/ui/SearchInput";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { PageHeader } from "../../components/common/PageHeader";
@@ -13,12 +13,13 @@ import { BookingHistoryDrawer } from "../../components/drawer/BookingHistoryDraw
 import { salesBookingPath } from "../../routes/recordPaths";
 import { useSalesStore } from "../../store/salesStore";
 import { useUserStore } from "../../store/userStore";
-import { canUseSalesDesk } from "../../utils/permissions";
+import { canUseSalesDesk, canViewPricing } from "../../utils/permissions";
 import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNumberOf } from "../../utils/bookingParty";
 import { isClosedBooking } from "../../constants/bookingLifecycle";
-import { onIndentConverted } from "../../services/socketService";
+import { onIndentConverted, onPricesUpdated } from "../../services/socketService";
 import { invalidateBookingData } from "../../store/invalidation";
 import toast from "react-hot-toast";
+import { TataDispatchesPanel } from "./TataDispatchesPanel";
 
 // `count` reads the matching figure out of meta, so each tab shows its own
 // live total. meta always covers the whole (search-filtered) set, so these
@@ -72,6 +73,14 @@ export const SalesDesk = () => {
   // Exports of the whole list build their file in the browser; busy until done.
   const { run: runExport, isBusy: isExporting } = useBusyAction();
   const { user } = useUserStore();
+  /*
+   * TATA DISPATCHES — a view of this desk, not a scope of the bookings list:
+   * every partial-dispatch booking and its picklists with due / overdue
+   * filters (TataDispatchesPanel). Held here rather than in the store because
+   * it reads its own endpoint and nothing else on the desk depends on it.
+   */
+  const [tataView, setTataView] = useState(false);
+  const chooseScope = (key) => { setTataView(false); setScope(key); };
 
   // A desk reopened within a few seconds keeps the list it has; every write and
   // any booking change elsewhere forces a re-read (store/invalidation.js).
@@ -103,6 +112,19 @@ export const SalesDesk = () => {
   useEffect(() => {
     if (!canUseSalesDesk(user)) return undefined;
     return onIndentConverted(() => {
+      invalidateBookingData();
+      useSalesStore.getState().fetchBookings();
+    });
+  }, [user]);
+
+  /*
+   * A SKU price changed in Inventory. Each row's value prices indent lines that
+   * have no order row at the list's current rate, so the list is re-read.
+   * Priced lines keep their stamped rate; only a pricing reader sees values.
+   */
+  useEffect(() => {
+    if (!canUseSalesDesk(user) || !canViewPricing(user)) return undefined;
+    return onPricesUpdated(() => {
       invalidateBookingData();
       useSalesStore.getState().fetchBookings();
     });
@@ -258,7 +280,7 @@ export const SalesDesk = () => {
     <div className="flex flex-col gap-6 relative">
       <PageHeader
         title="Sales Desk"
-        actions={(
+        actions={tataView ? null : (
           <div className="flex items-center gap-2">
             <button onClick={handleExcel} disabled={loading || bookings.length === 0 || isExporting("excel")}
               title="Download the bookings shown, as Excel" className={exportBtn}>
@@ -279,7 +301,7 @@ export const SalesDesk = () => {
         {tiles.map((t) => (
           <button
             key={t.scope}
-            onClick={() => setScope(t.scope)}
+            onClick={() => chooseScope(t.scope)}
             title={`Show ${t.label.toLowerCase()}`}
             className="text-left focus:outline-none"
           >
@@ -310,24 +332,30 @@ export const SalesDesk = () => {
           {/* Matched on the server: customer name (partial, any case), booking
               ID, SKU, company, shop number and PO number. A refresh keeps the
               current rows on screen; the spinner says one is running. */}
-          <SearchInput
-            className="flex-1 min-w-64 max-w-md"
-            value={search}
-            onChange={setSearch}
-            placeholder="Search customer name, booking, SKU, PO, Shop No., SI Team…"
-            label="Search bookings"
-            busy={refreshing}
-            busyLabel="Refreshing bookings"
-          />
+          {tataView ? (
+            <p className="flex-1 min-w-64 text-xs text-slate-500">
+              Tata bookings delivered by partial picklists — what is overdue, due and still unscheduled.
+            </p>
+          ) : (
+            <SearchInput
+              className="flex-1 min-w-64 max-w-md"
+              value={search}
+              onChange={setSearch}
+              placeholder="Search customer name, booking, SKU, PO, Shop No., SI Team…"
+              label="Search bookings"
+              busy={refreshing}
+              busyLabel="Refreshing bookings"
+            />
+          )}
 
           <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
             {SCOPES.map((s) => {
-              const active = scope === s.key;
+              const active = !tataView && scope === s.key;
               const count = meta[s.countKey] ?? 0;
               return (
                 <button
                   key={s.key}
-                  onClick={() => setScope(s.key)}
+                  onClick={() => chooseScope(s.key)}
                   className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-md transition-colors ${
                     active ? "bg-white text-primary-700 shadow-sm" : "text-slate-500 hover:text-slate-700"
                   }`}
@@ -343,11 +371,21 @@ export const SalesDesk = () => {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setTataView(true)}
+              aria-pressed={tataView}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-colors ${
+                tataView ? "bg-white text-primary-700 shadow-sm" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Truck size={13} aria-hidden="true" /> Tata Dispatches
+            </button>
           </div>
         </div>
         {/* What the rows were fetched for, not the box: while typing, the box
             runs a moment ahead of the list. */}
-        {!loading && appliedSearch.trim() && (
+        {!tataView && !loading && appliedSearch.trim() && (
           <p className="-mt-1 text-xs text-slate-500" role="status">
             <span className="font-bold text-slate-700">{(meta.total ?? 0).toLocaleString()}</span>
             {" "}booking{meta.total === 1 ? "" : "s"} match “{appliedSearch.trim()}”
@@ -355,13 +393,16 @@ export const SalesDesk = () => {
         )}
       </div>
 
-      {error && (
+      {tataView && <TataDispatchesPanel />}
+
+      {!tataView && error && (
         <div className="bg-error-50 border border-error-200 text-error-600 rounded-xl px-4 py-3 text-sm font-semibold">
           {error}
         </div>
       )}
 
       {/* Table */}
+      {!tataView && (
       <div className="overflow-auto w-full border border-slate-200 rounded-xl bg-white shadow-sm max-h-[600px]">
         <table className="w-full text-left border-collapse whitespace-nowrap">
           <thead className="sticky top-0 bg-slate-50 z-10 shadow-sm">
@@ -604,8 +645,9 @@ export const SalesDesk = () => {
           </tbody>
         </table>
       </div>
+      )}
 
-      <BookingHistoryDrawer />
+      <BookingHistoryDrawer onOpenBooking={openBooking} />
     </div>
   );
 };

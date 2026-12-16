@@ -138,7 +138,10 @@ export const InventoryDashboard = () => {
 
   useEffect(() => {
     fetchDashboard();
-    fetchCategories();
+    // Scoped to any brand already selected (the filters persist across
+    // navigation), so a remount doesn't briefly offer categories outside it.
+    fetchCategories(filters.brand);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchDashboard, fetchCategories]);
 
   // The route's own cell (inventory.dashboard.view), not a role list (audit F4).

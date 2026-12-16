@@ -360,6 +360,18 @@ export const MODULES = [
         actions: { view: ['view_pricing'], edit: ['set_booking_pricing'] },
         legacyEdit: ['manage_pricing', 'raise_po'],
       },
+      {
+        /**
+         * Tata customers only: carve a booking's own reserved quantity into a
+         * partial picklist and cancel an unprocessed one. One cell, like
+         * Post-PO Amendment above, because this is an authority rather than a
+         * screen — the controls live in the booking drawer.
+         */
+        key: 'tata_partial_picklist',
+        label: 'Tata Partial Picklist',
+        path: null,
+        actions: { edit: ['generate_partial_picklist'] },
+      },
     ],
   },
 
