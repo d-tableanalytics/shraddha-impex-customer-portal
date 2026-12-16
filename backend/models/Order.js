@@ -282,6 +282,16 @@ const orderSchema = new mongoose.Schema({
       // in utils/tataDispatch.js) so it can never collide.
       createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
       createdByName: { type: String, default: null },
+      // Set only on a 'split' batch once it has been moved to Dispatched: the
+      // customer's partial-dispatch email (notifyPartialDispatch in
+      // modules/sales/partialPicklist.service.js). `dispatchMailAt` is the
+      // claim, stamped on the batch's first live entry BEFORE anything is
+      // sent, so a repeated or racing status request can never send a second
+      // mail; `dispatchMailState` is how it went ('pending' | 'sent' |
+      // 'failed' | 'skipped'). Absent until then — no default, so no other
+      // allocation changes shape.
+      dispatchMailAt: { type: Date },
+      dispatchMailState: { type: String },
     }],
     default: undefined,
   },

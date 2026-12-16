@@ -179,6 +179,24 @@ const notifyCustomer = async ({ event, orderId, status, previousStatus, rows, ch
 };
 
 /**
+ * Record on the timeline event that another mail covers this change, so no
+ * status email is sent for it. The log names that mail, rather than showing a
+ * stage that was silently never announced; whether THAT mail went is recorded
+ * where it was sent from. 'not_applicable' offers no resend.
+ */
+const coveredNotification = async (event, coveredBy) => {
+  if (!event) return null;
+  const notification = {
+    state: 'not_applicable',
+    reason: `Not emailed separately: covered by ${coveredBy}.`,
+    attempts: 0,
+  };
+  await BookingStatusEvent.updateOne({ _id: event._id }, { $set: { notification } })
+    .catch((e) => console.error('[Booking Status] could not log notification outcome:', e.message));
+  return notification;
+};
+
+/**
  * Move a whole booking to a new lifecycle stage.
  *
  * @param {object}  args
@@ -187,9 +205,18 @@ const notifyCustomer = async ({ event, orderId, status, previousStatus, rows, ch
  * @param {string} [args.remarks] Note stored on the lines and the timeline.
  * @param {object} [args.actor]   The admin making the change. Null for jobs.
  * @param {object} [args.req]     Express request, for the audit trail.
+ * @param {string} [args.customerMailCoveredBy] Names another mail that has
+ *        ALREADY told the customer about this change — set only by the Tata
+ *        completion check, when the final partial dispatch's own email says the
+ *        booking is fully dispatched. The stage still moves and the timeline
+ *        event, in-app notice and audit entry are still written; only the
+ *        second, redundant customer email is not sent. Unset (every other
+ *        caller): unchanged behaviour.
  * @returns {{ok, code?, message?, changed, previousStatus, status, event?, notification?}}
  */
-export const applyBookingStatus = async ({ orderId, status, remarks, actor = null, req = null }) => {
+export const applyBookingStatus = async ({
+  orderId, status, remarks, actor = null, req = null, customerMailCoveredBy = null,
+}) => {
   const allowed = Order.schema.path('status').enumValues;
   if (!status || !allowed.includes(status)) {
     return { ok: false, code: 400, message: `Invalid status. Allowed: ${allowed.join(', ')}` };
@@ -337,9 +364,11 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
     { meta: { orderId, previousStatus, status, lineItems: result.modifiedCount } },
   );
 
-  const notification = await notifyCustomer({
-    event, orderId, status, previousStatus, rows, changedAt,
-  });
+  const notification = customerMailCoveredBy
+    ? await coveredNotification(event, customerMailCoveredBy)
+    : await notifyCustomer({
+      event, orderId, status, previousStatus, rows, changedAt,
+    });
 
   return {
     ok: true,

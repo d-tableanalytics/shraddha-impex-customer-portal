@@ -1359,9 +1359,10 @@ export const updateAllocationBatchStatus = async (req, res, next) => {
     );
 
     // A Tata split batch reaching Dispatched/Delivered may be the last piece
-    // of the booking still outstanding; a no-op for every other batch and
-    // every other customer type. See partialPicklist.service.js.
-    await afterBatchStatusChange({ orderId, status, req });
+    // of the booking still outstanding, and one reaching Dispatched is
+    // emailed to the customer; a no-op for every other batch and every other
+    // customer type. See partialPicklist.service.js.
+    await afterBatchStatusChange({ orderId, status, req, at, kind, changedAt: now });
 
     res.status(200).json({ success: true, data: { at, status, lines: result.modifiedCount, changed: true } });
   } catch (error) {

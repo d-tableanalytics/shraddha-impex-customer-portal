@@ -53,8 +53,11 @@
  * Moving a split batch through PO Received -> Ready for Dispatch -> Dispatched
  * -> Delivered reuses the EXISTING
  * PUT /orders/booking/:orderId/allocation-batches/status endpoint — forward
- * only for a split batch, see updateAllocationBatchStatus. This file adds the
- * completion check that runs afterwards (`afterBatchStatusChange`).
+ * only for a split batch, see updateAllocationBatchStatus. This file adds what
+ * runs afterwards (`afterBatchStatusChange`): the completion check, and — when
+ * the batch has just been moved to Dispatched — ONE email to the customer about
+ * that partial dispatch (`notifyPartialDispatch`). Creating, editing,
+ * cancelling or readying a picklist emails nobody.
  *
  * An UNPROCESSED batch (still 'PO Received') may have its quantities, its
  * requested dispatch date or its remarks changed (`updatePartialPicklist`), or
@@ -92,6 +95,9 @@ import { isPlaceholderPo } from '../../utils/bookingLock.js';
 import { bookingStatusOf, stageIndex } from '../../utils/bookingLifecycle.js';
 import { applyBookingStatus } from '../orders/bookingStatus.service.js';
 import { parseIstDay, istDayStart, istYmd } from '../../utils/businessDay.js';
+import { sendPartialDispatchMail } from '../../utils/partialDispatchMail.js';
+import { notifyAdmins } from '../../utils/notify.js';
+import { currentProductFacts, boxKey } from './booking.shape.js';
 
 const fail = (status, message, code = 'TATA_PICKLIST') =>
   Object.assign(new Error(message), { statusCode: status, code });
@@ -566,9 +572,14 @@ export const cancelPartialPicklist = async ({ orderId, lineId, seq, reason, acto
  * change takes — same email, same timeline entry, same notification — with an
  * actor of `null` because nobody clicked it.
  *
+ * `mailCoveredBy`: set when the move to 'Dispatched' was made by the LAST
+ * partial dispatch going out, whose own email (notifyPartialDispatch) already
+ * tells the customer the booking is fully dispatched — so the booking's status
+ * email is not sent on top of it. Everything else about the move is unchanged.
+ *
  * @returns {Promise<string|null>} the stage it moved the booking to, if any.
  */
-export const completeIfFullyShipped = async ({ orderId, req = null }) => {
+export const completeIfFullyShipped = async ({ orderId, req = null, mailCoveredBy = null }) => {
   const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
   if (!rows.length || rows.every((r) => r.status === 'Cancelled')) return null;
   const awaitingIndent = await openBookingIndentQty(orderId);
@@ -584,30 +595,181 @@ export const completeIfFullyShipped = async ({ orderId, req = null }) => {
     remarks: `All partial dispatches complete — every unit has reached "${target}".`,
     actor: null,
     req,
+    ...(target === 'Dispatched' && mailCoveredBy ? { customerMailCoveredBy: mailCoveredBy } : {}),
   });
   return result.ok && result.changed ? target : null;
 };
 
+/** The customer fields the partial-dispatch email needs. Never the password. */
+const MAIL_CUSTOMER_FIELDS = 'email user company customerName customerCategory preferences bookingCcEmails';
+
+/**
+ * Email the customer about ONE partial dispatch that has just been moved to
+ * Dispatched — once, and only once.
+ *
+ * Called from afterBatchStatusChange, which reaches it only when the request
+ * actually moved a split batch to 'Dispatched'; a repeat of that move is
+ * answered `changed:false` by the status route before it gets here. What a
+ * repeat cannot catch is two requests racing on a batch spread over several
+ * lines: `updateMany` is atomic per document, so each could move some of the
+ * lines and both report a change. The CLAIM settles that in the database: the
+ * mail belongs to whichever request stamps `dispatchMailAt` on the batch's
+ * first live entry — one conditional write on one document, which MongoDB
+ * lets exactly one request win.
+ *
+ * Built from the booking as it stands NOW (after the completion check), so
+ * every quantity is the latest: the table lists only this dispatch's SKUs, the
+ * fulfilment line the whole booking (lineBreakdown, as on the Sales Desk).
+ *
+ * Runs after the dispatch is saved and never throws. A mail that does not go
+ * is recorded on the batch (`dispatchMailState`) and raised to the admin bell;
+ * the dispatch itself stands either way.
+ *
+ * @param {object} args
+ * @param {string} args.orderId
+ * @param {Date}   args.at            The batch (its creation time).
+ * @param {Date}  [args.dispatchedAt] When it was marked Dispatched.
+ * @returns {Promise<object|null>} the mail outcome, `{ state: 'duplicate' }`
+ *          when another request owns it, or null when there is nothing to send.
+ */
+export const notifyPartialDispatch = async ({ orderId, at, dispatchedAt = null }) => {
+  try {
+    const batchAt = new Date(at);
+    const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
+    const live = rows.filter((r) => r.status !== 'Cancelled');
+    const onBatch = (r) => (r.allocations || [])
+      .filter((a) => a.source === 'split' && a.status !== 'Cancelled' && sameAt(a, batchAt));
+    const batchRows = live.filter((r) => onBatch(r).length > 0);
+    if (!batchRows.length) return null;
+
+    const claimedAt = new Date();
+    const claim = await Order.updateOne(
+      {
+        _id: batchRows[0]._id,
+        allocations: { $elemMatch: { at: batchAt, source: 'split', status: { $ne: 'Cancelled' }, dispatchMailAt: null } },
+      },
+      { $set: { 'allocations.$[b].dispatchMailAt': claimedAt, 'allocations.$[b].dispatchMailState': 'pending' } },
+      { arrayFilters: [{ 'b.at': batchAt, 'b.source': 'split' }] },
+    );
+    if (claim.modifiedCount !== 1) return { state: 'duplicate' };
+
+    const number = batchNumbers(rows, 'split').get(batchAt.getTime()) ?? null;
+    const reference = picklistReference(orderId, number);
+    const [customer, waiting, facts] = await Promise.all([
+      rows[0]?.user ? User.findById(rows[0].user).select(MAIL_CUSTOMER_FIELDS).lean() : null,
+      waitingBySku(orderId),
+      currentProductFacts(batchRows),
+    ]);
+    const figures = (r) => lineBreakdown(r, { waitingOnIndent: waiting.get(r.skuCode) || 0 });
+    const remainingOf = (b) => b.remainingReservedQty + b.pendingIndentQty;
+
+    const items = batchRows.map((r) => {
+      const b = figures(r);
+      return {
+        productName: facts.productNames.get(boxKey(r.skuCode, r.brand)) || null,
+        skuCode: r.skuCode,
+        bookedQty: b.bookedQty,
+        dispatchQty: onBatch(r).reduce((t, a) => t + qty(a.quantity), 0),
+        dispatchedQty: b.dispatchedQty,
+        remainingQty: remainingOf(b),
+      };
+    });
+
+    // The whole booking, as the drawer's Original Booking table totals it:
+    // every live line, plus SKUs booked entirely on the indent.
+    const all = live.map(figures);
+    const liveSkus = new Set(live.map((r) => r.skuCode));
+    const indentOnly = [...waiting.entries()]
+      .filter(([sku]) => !liveSkus.has(sku))
+      .reduce((t, [, q]) => t + q, 0);
+    const awaitingIndent = [...waiting.values()].reduce((t, q) => t + q, 0);
+    const fulfilment = {
+      bookedQty: all.reduce((t, b) => t + b.bookedQty, 0) + indentOnly,
+      dispatchedQty: all.reduce((t, b) => t + b.dispatchedQty, 0),
+      remainingQty: all.reduce((t, b) => t + remainingOf(b), 0) + indentOnly,
+      complete: bookingFullyDispatched(live, 'Dispatched', { awaitingIndent }),
+    };
+
+    const result = await sendPartialDispatchMail({
+      customer,
+      rows,
+      orderId,
+      poNumber: poNumberOf(rows),
+      number,
+      reference,
+      dispatchedAt: dispatchedAt || onBatch(batchRows[0])[0]?.statusAt || claimedAt,
+      items,
+      fulfilment,
+    });
+
+    await Order.updateMany(
+      { orderId, 'allocations.at': batchAt },
+      { $set: { 'allocations.$[b].dispatchMailAt': claimedAt, 'allocations.$[b].dispatchMailState': result.state } },
+      { arrayFilters: [{ 'b.at': batchAt, 'b.source': 'split', 'b.status': { $ne: 'Cancelled' } }] },
+    ).catch((e) => console.error(`[TataPartialPicklist] could not record the ${reference} mail outcome:`, e.message));
+
+    if (result.state !== 'sent') {
+      const why = String(result.error || result.reason || 'reason unknown').replace(/\.\s*$/, '');
+      console.error(`[TataPartialPicklist] ${reference} dispatched but the customer was NOT emailed: ${why}.`);
+      notifyAdmins({
+        title: 'Partial dispatch email not delivered',
+        message: `${reference} on ${orderId} was marked Dispatched but the customer was not emailed — ${why}. `
+          + 'The dispatch itself is saved.',
+        type: 'order',
+      });
+    }
+    return result;
+  } catch (error) {
+    console.error(`[TataPartialPicklist] partial dispatch email failed for ${orderId}:`, error.message);
+    return { state: 'failed', error: error.message };
+  }
+};
+
 /**
  * Run after ANY allocation batch (inward or split) is moved to a new status —
- * called from updateAllocationBatchStatus. A no-op for every booking that is
- * not delivered in partial picklists, and for every status that is not a
- * dispatch milestone, so it costs nothing on the hot path it shares with the
- * inward-allocation screen.
+ * called from updateAllocationBatchStatus, only when that request actually
+ * moved it. A no-op for every booking that is not delivered in partial
+ * picklists, and for every status that is not a dispatch milestone, so it
+ * costs nothing on the hot path it shares with the inward-allocation screen.
+ *
+ * A SPLIT batch moved to 'Dispatched' is announced to the customer
+ * (notifyPartialDispatch), after the completion check so the mail reads the
+ * booking's final state. If that dispatch completes the booking, its mail
+ * already says so, and the booking's own "Dispatched" email is not sent as
+ * well. Delivered, inward batches and every other stage email nobody here.
+ *
+ * @param {object} args
+ * @param {string} args.orderId
+ * @param {string} args.status      The stage the batch was moved to.
+ * @param {object} [args.req]
+ * @param {Date}   [args.at]         The batch (its creation time).
+ * @param {string} [args.kind]       'split' | 'inward'.
+ * @param {Date}   [args.changedAt]  When it was moved.
  */
-export const afterBatchStatusChange = async ({ orderId, status, req }) => {
+export const afterBatchStatusChange = async ({ orderId, status, req, at = null, kind = null, changedAt = null }) => {
   if (!DONE_STAGES.includes(status)) return;
+  const announce = status === 'Dispatched' && kind === 'split' && at != null;
   try {
     const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
-    if (!rows.length) return;
-    const customer = await ownerOf(rows);
-    if (!followsPartialDispatch(rows, customer)) return;
-    await completeIfFullyShipped({ orderId, req });
+    if (rows.length) {
+      const customer = await ownerOf(rows);
+      if (followsPartialDispatch(rows, customer)) {
+        const number = announce ? batchNumbers(rows, 'split').get(new Date(at).getTime()) ?? null : null;
+        await completeIfFullyShipped({
+          orderId,
+          req,
+          mailCoveredBy: announce
+            ? `the Partial Dispatch ${number} email (${picklistReference(orderId, number)})`
+            : null,
+        });
+      }
+    }
   } catch (error) {
     // Never let the completion check fail the batch-status update it rode in
     // on; the batch itself already moved and that write must stand.
     console.error(`[TataPartialPicklist] completion check failed for ${orderId}:`, error.message);
   }
+  if (announce) await notifyPartialDispatch({ orderId, at, dispatchedAt: changedAt });
 };
 
 export default {
@@ -617,5 +779,6 @@ export default {
   cancelPartialPicklist,
   completeIfFullyShipped,
   afterBatchStatusChange,
+  notifyPartialDispatch,
   batchesOf,
 };
