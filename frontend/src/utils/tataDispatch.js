@@ -10,6 +10,7 @@
  */
 import { isTataCustomer } from "./tataCustomer";
 import { BOOKING_LIFECYCLE } from "../constants/bookingLifecycle";
+import { liveDispatches, baseDispatchQty, inwardOwnQty, DISPATCH_DONE } from "./dispatchWorkflow";
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const qty = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
@@ -47,9 +48,13 @@ export const hasSplitBatches = (lines) => (lines || [])
  */
 export const followsPartialDispatch = (customer, lines) => isTataCustomer(customer) || hasSplitBatches(lines);
 
-/** Units of a line still free to put on a new picklist: confirmed minus every live allocation. */
+/**
+ * Units of a line still free to put on a new picklist: confirmed minus every
+ * live allocation, minus booking-time units already on a Ready-to-Dispatch
+ * picklist (utils/dispatchWorkflow.js) — so the two flows never pick a unit twice.
+ */
 export const eligibleQty = (line) =>
-  Math.max(0, qty(line?.confirmedQty) - sumQty((line?.allocations || []).filter(isLive)));
+  Math.max(0, qty(line?.confirmedQty) - sumQty((line?.allocations || []).filter(isLive)) - baseDispatchQty(line));
 
 /**
  * A batch still waiting to go out after its requested day (IST) has passed.
@@ -71,17 +76,24 @@ export const lineBreakdown = (line, { waitingOnIndent } = {}) => {
   const confirmed = qty(line?.confirmedQty);
   const all = line?.allocations || [];
   const live = all.filter(isLive);
+  const picklists = liveDispatches(line);
   const cancelledLine = line?.status === "Cancelled";
-  const dispatchedQty = sumQty(live.filter((a) => DONE_STAGES.includes(a.status)));
+  // Inward allocations count their own units; units drawn onto a dispatch
+  // picklist are counted by the picklist — as the server does.
+  const own = (list) => list.reduce((n, a) => n + inwardOwnQty(line, a), 0);
+  const dispatchedQty = own(live.filter((a) => DONE_STAGES.includes(a.status)))
+    + sumQty(picklists.filter((d) => DISPATCH_DONE.includes(d.status)));
   return {
     bookedQty: qty(line?.bookedQty) || confirmed + qty(line?.pendingQty),
     reservedQty: confirmed,
     pendingIndentQty: cancelledLine ? 0 : qty(waitingOnIndent ?? line?.pendingQty),
-    onPicklistQty: cancelledLine ? 0 : sumQty(live.filter((a) => !DONE_STAGES.includes(stageOf(a)))),
+    onPicklistQty: cancelledLine ? 0 : own(live.filter((a) => !DONE_STAGES.includes(stageOf(a))))
+      + sumQty(picklists.filter((d) => !DISPATCH_DONE.includes(d.status))),
     dispatchedQty,
-    deliveredQty: sumQty(live.filter((a) => a.status === "Delivered")),
+    deliveredQty: own(live.filter((a) => a.status === "Delivered"))
+      + sumQty(picklists.filter((d) => d.status === "Delivered")),
     remainingReservedQty: cancelledLine ? 0 : Math.max(0, confirmed - dispatchedQty),
-    unallocatedQty: cancelledLine ? 0 : Math.max(0, confirmed - sumQty(live)),
+    unallocatedQty: cancelledLine ? 0 : Math.max(0, confirmed - sumQty(live) - baseDispatchQty(line)),
     releasedQty: cancelledLine ? Math.max(0, confirmed - dispatchedQty) : 0,
     cancelledPicklistQty: sumQty(all.filter((a) => a.source === "split" && a.status === "Cancelled" && a.cancelledAt)),
   };

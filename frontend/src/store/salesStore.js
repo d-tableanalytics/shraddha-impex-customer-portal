@@ -275,6 +275,49 @@ export const useSalesStore = create((set, get) => ({
   },
 
   /**
+   * Ready to Dispatch → Picklist → Dispatched (every customer type). Each
+   * re-reads the booking afterwards: a dispatch can complete it, which moves
+   * it on the desk list too.
+   */
+  generateDispatchPicklists: async (orderId, payload) => {
+    try {
+      const data = await ordersApi.generateDispatchPicklists(orderId, payload);
+      invalidateBookingData();
+      await get().reloadSelected();
+      // A dispatch can complete the booking, which moves it on the desk list.
+      await get().fetchBookings?.();
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  setDispatchPicklistStatus: async (orderId, payload) => {
+    try {
+      const data = await ordersApi.setDispatchPicklistStatus(orderId, payload);
+      if (data?.changed !== false) {
+        invalidateBookingData();
+        await get().reloadSelected();
+        await get().fetchBookings?.();
+      }
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  cancelDispatchPicklist: async (orderId, payload) => {
+    try {
+      const data = await ordersApi.cancelDispatchPicklist(orderId, payload);
+      invalidateBookingData();
+      await get().reloadSelected();
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.message || err.message };
+    }
+  },
+
+  /**
    * Cancel ONE unprocessed partial picklist batch. Unlike cancelInwardAllocation,
    * no stock moves and no indent is touched — see backend modules/sales/
    * partialPicklist.service.js for why the two must stay separate.

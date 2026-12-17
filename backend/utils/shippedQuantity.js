@@ -41,6 +41,8 @@
  */
 
 /** Stages at which the goods are with the customer, or on their way. */
+import { baseDispatchQty, inwardOwnQty, liveDispatches } from './dispatchBatches.js';
+
 export const SHIPPED_STATUSES = Object.freeze(['Dispatched', 'Delivered']);
 
 /** Cancelled units went back to stock; they are not shipped and not live. */
@@ -61,7 +63,8 @@ export const baseQtyOf = (row = {}) => {
   const confirmed = Math.max(0, whole(row.confirmedQty));
   const allocated = (row.allocations || [])
     .reduce((n, a) => n + Math.max(0, whole(a?.quantity)), 0);
-  return Math.max(0, confirmed - allocated);
+  // Booking-time units on a live dispatch picklist ship with that picklist.
+  return Math.max(0, confirmed - allocated - baseDispatchQty(row));
 };
 
 /**
@@ -75,11 +78,16 @@ export const baseQtyOf = (row = {}) => {
 export const shippedQtyOf = (row = {}) => {
   if (!row) return 0;
   const fromBase = hasShipped(row.status) && row.status !== CANCELLED ? baseQtyOf(row) : 0;
+  // An inward allocation counts only its own units: those drawn onto a
+  // dispatch picklist are counted by the picklist's own status below.
   const fromAllocations = (row.allocations || []).reduce((n, a) => {
     if (!a || a.status === CANCELLED || !hasShipped(a.status)) return n;
-    return n + Math.max(0, whole(a.quantity));
+    return n + Math.max(0, whole(inwardOwnQty(row, a)));
   }, 0);
-  return fromBase + fromAllocations;
+  const fromPicklists = liveDispatches(row)
+    .filter((d) => hasShipped(d.status))
+    .reduce((n, d) => n + Math.max(0, whole(d.quantity)), 0);
+  return fromBase + fromAllocations + fromPicklists;
 };
 
 /**

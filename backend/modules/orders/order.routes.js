@@ -20,6 +20,9 @@ import {
   deletePartialPicklist,
 } from './order.controller.js';
 import { updateBookingItems } from '../sales/sales.controller.js';
+import {
+  postDispatchPicklists, putDispatchPicklistStatus, deleteDispatchPicklist,
+} from '../sales/dispatchPicklist.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
 import { auditLogger } from '../../middlewares/auditLogger.js';
@@ -90,6 +93,34 @@ router.delete(
   canGeneratePartialPicklist,
   auditLogger('Cancel Partial Picklist'),
   deletePartialPicklist,
+);
+
+// Ready to Dispatch → Picklist → Dispatched, every customer type: generate
+// picklists from arrivals marked Ready for Dispatch, confirm their dispatch,
+// cancel one not yet dispatched. Same key as every other stage change of a
+// booking or its allocations (manage_orders); staff only. No stock moves. See
+// modules/sales/dispatchPicklist.service.js.
+const canManageOrders = authorize('manage_orders');
+router.post(
+  '/booking/:orderId/dispatch-picklists',
+  protect,
+  canManageOrders,
+  auditLogger('Generate Dispatch Picklist'),
+  postDispatchPicklists,
+);
+router.put(
+  '/booking/:orderId/dispatch-picklists/status',
+  protect,
+  canManageOrders,
+  auditLogger('Update Dispatch Picklist Status'),
+  putDispatchPicklistStatus,
+);
+router.delete(
+  '/booking/:orderId/dispatch-picklists',
+  protect,
+  canManageOrders,
+  auditLogger('Cancel Dispatch Picklist'),
+  deleteDispatchPicklist,
 );
 
 // The customer's own lifecycle timeline. Not behind manage_orders — the

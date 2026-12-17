@@ -36,6 +36,7 @@
 
 import { isBookingLocked, expiryState, isPoGenerated } from '../../utils/bookingLock.js';
 import { DISPATCHED_STATUSES } from '../../utils/bookingBifurcation.js';
+import { baseDispatchQty } from '../../utils/dispatchBatches.js';
 
 const qty = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
 
@@ -101,7 +102,10 @@ export const eligibleQty = (row) => {
   const allocated = (row.allocations || [])
     .filter((a) => a.status !== 'Cancelled')
     .reduce((n, a) => n + qty(a.quantity), 0);
-  return Math.max(0, qty(row.confirmedQty) - allocated);
+  // Units already on a Ready-to-Dispatch picklist drawn from the line's
+  // booking-time stock are picked under that picklist (utils/dispatchBatches.js),
+  // so neither this picklist nor a Tata partial one may take them again.
+  return Math.max(0, qty(row.confirmedQty) - allocated - baseDispatchQty(row));
 };
 
 /**

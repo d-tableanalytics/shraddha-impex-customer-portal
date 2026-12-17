@@ -18,6 +18,9 @@
 
 import { isTataCustomer } from './tataCustomer.js';
 import { istDayStart } from './businessDay.js';
+import {
+  liveDispatches, baseDispatchQty, inwardOwnQty, hasDispatchBatches, DISPATCH_DONE,
+} from './dispatchBatches.js';
 
 const qty = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
 
@@ -42,15 +45,23 @@ export const outstandingQty = (row, through = 'Dispatched') => {
   const confirmed = qty(row?.confirmedQty);
   if (confirmed <= 0) return 0;
   const live = (row?.allocations || []).filter(isLive);
-  const unassigned = Math.max(0, confirmed - sumQty(live));
+  // Dispatch picklists (utils/dispatchBatches.js) drawn from booking-time
+  // stock are assigned units too; ones drawn from an inward allocation sit
+  // INSIDE it, so that allocation speaks only for its own remainder.
+  const unassigned = Math.max(0, confirmed - sumQty(live) - baseDispatchQty(row));
   const reachedThrough = through === 'Delivered' ? ['Delivered'] : DONE_STAGES;
-  const notYetThere = sumQty(live.filter((a) => !reachedThrough.includes(stageOf(a))));
-  return unassigned + notYetThere;
+  const notYetThere = live
+    .filter((a) => !reachedThrough.includes(stageOf(a)))
+    .reduce((n, a) => n + inwardOwnQty(row, a), 0);
+  const picklistsNotYetThere = sumQty(liveDispatches(row).filter((d) => !reachedThrough.includes(d.status)));
+  return unassigned + notYetThere + picklistsNotYetThere;
 };
 
-/** Units of this line already gone out under a batch (Dispatched or Delivered). */
-export const shippedQty = (row) => sumQty((row?.allocations || [])
-  .filter((a) => isLive(a) && DONE_STAGES.includes(a.status)));
+/** Units of this line already gone out under a batch or dispatch picklist (Dispatched or Delivered). */
+export const shippedQty = (row) => (row?.allocations || [])
+  .filter((a) => isLive(a) && DONE_STAGES.includes(a.status))
+  .reduce((n, a) => n + inwardOwnQty(row, a), 0)
+  + sumQty(liveDispatches(row).filter((d) => DISPATCH_DONE.includes(d.status)));
 
 /** Whether this single line has nothing left outstanding. */
 export const lineFullyDispatched = (row, through = 'Dispatched') =>
@@ -95,6 +106,20 @@ export const hasSplitBatches = (rows = []) => (rows || [])
  * yet simply follows the category it has now.
  */
 export const followsPartialDispatch = (rows, customer) => isTataCustomer(customer) || hasSplitBatches(rows);
+
+/**
+ * WHETHER A BOOKING GOES OUT IN PIECES, by either flow: a Tata partial picklist
+ * (above) or a Ready-to-Dispatch picklist (utils/dispatchBatches.js, every
+ * customer type). Such a booking is not finished until every unit has gone:
+ * its whole-booking Dispatched/Delivered is refused until then, it completes
+ * by itself when the last piece lands, and a cancellation releases only what
+ * has not shipped. A booking with neither keeps its whole-booking dispatch.
+ *
+ * Deliberately NOT folded into followsPartialDispatch: that one also decides
+ * who may draw a TATA partial picklist, which a dispatch picklist must not
+ * open up to every customer type.
+ */
+export const followsPiecewiseDispatch = (rows, customer) => followsPartialDispatch(rows, customer) || hasDispatchBatches(rows);
 
 /**
  * "Partial Dispatch N": numbered among this booking's split batches, oldest
@@ -155,17 +180,24 @@ export const lineBreakdown = (row, { waitingOnIndent } = {}) => {
   const confirmed = qty(row?.confirmedQty);
   const all = row?.allocations || [];
   const live = all.filter(isLive);
+  const picklists = liveDispatches(row);
   const cancelledLine = row?.status === 'Cancelled';
-  const dispatchedQty = sumQty(live.filter((a) => DONE_STAGES.includes(a.status)));
+  // An inward allocation counts only its own units; those drawn onto a
+  // dispatch picklist are counted by the picklist (utils/dispatchBatches.js).
+  const own = (list) => list.reduce((n, a) => n + inwardOwnQty(row, a), 0);
+  const dispatchedQty = own(live.filter((a) => DONE_STAGES.includes(a.status)))
+    + sumQty(picklists.filter((d) => DISPATCH_DONE.includes(d.status)));
   return {
     bookedQty: qty(row?.bookedQty) || confirmed + qty(row?.pendingQty),
     reservedQty: confirmed,
     pendingIndentQty: cancelledLine ? 0 : qty(waitingOnIndent ?? row?.pendingQty),
-    onPicklistQty: cancelledLine ? 0 : sumQty(live.filter((a) => !DONE_STAGES.includes(stageOf(a)))),
+    onPicklistQty: cancelledLine ? 0 : own(live.filter((a) => !DONE_STAGES.includes(stageOf(a))))
+      + sumQty(picklists.filter((d) => !DISPATCH_DONE.includes(d.status))),
     dispatchedQty,
-    deliveredQty: sumQty(live.filter((a) => a.status === 'Delivered')),
+    deliveredQty: own(live.filter((a) => a.status === 'Delivered'))
+      + sumQty(picklists.filter((d) => d.status === 'Delivered')),
     remainingReservedQty: cancelledLine ? 0 : Math.max(0, confirmed - dispatchedQty),
-    unallocatedQty: cancelledLine ? 0 : Math.max(0, confirmed - sumQty(live)),
+    unallocatedQty: cancelledLine ? 0 : Math.max(0, confirmed - sumQty(live) - baseDispatchQty(row)),
     releasedQty: cancelledLine ? Math.max(0, confirmed - dispatchedQty) : 0,
     // A booking-wide release marks `status` only; a picklist cancelled on its
     // own also carries `cancelledAt`.
@@ -181,6 +213,7 @@ export default {
   bookingFullyDispatched,
   hasSplitBatches,
   followsPartialDispatch,
+  followsPiecewiseDispatch,
   batchNumbers,
   picklistReference,
   isOverdue,

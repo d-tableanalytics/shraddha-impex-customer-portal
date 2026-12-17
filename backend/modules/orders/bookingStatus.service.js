@@ -39,7 +39,7 @@ import { buildBookingJourney, journeyTablesHtml } from '../../utils/bookingJourn
 import {
   bookingStatusOf, stageOf, stageLabel, isNotifiableStage, normalizeStatus,
 } from '../../utils/bookingLifecycle.js';
-import { bookingFullyDispatched, followsPartialDispatch } from '../../utils/tataDispatch.js';
+import { bookingFullyDispatched, followsPiecewiseDispatch } from '../../utils/tataDispatch.js';
 import { openBookingIndentQty } from '../../utils/stockSettlement.js';
 
 /** The customer fields the email body and the log need. Never the password. */
@@ -295,14 +295,14 @@ export const applyBookingStatus = async ({
    */
   if (['Dispatched', 'Delivered'].includes(status) && rows[0]?.user) {
     const customer = await User.findById(rows[0].user, 'customerCategory').lean();
-    if (followsPartialDispatch(rows, customer)) {
+    if (followsPiecewiseDispatch(rows, customer)) {
       const awaitingIndent = await openBookingIndentQty(orderId);
       if (!bookingFullyDispatched(rows, status, { awaitingIndent })) {
         return {
           ok: false,
           code: 409,
           message: `Booking ${orderId} still has units that have not ${status === 'Delivered' ? 'been delivered' : 'gone out'} `
-            + 'under a partial picklist'
+            + 'under a picklist'
             + (awaitingIndent > 0 ? ` (${awaitingIndent} unit(s) are still awaited on its indent)` : '')
             + '. Generate and move the remaining picklist(s) first — the booking moves to this stage '
             + 'by itself once every unit has.',

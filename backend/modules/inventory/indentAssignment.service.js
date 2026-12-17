@@ -36,6 +36,7 @@ import {
   processAvailableIndents, announceIndentBooking,
 } from './indentAvailability.service.js';
 import { indentAssignmentMode } from './config.service.js';
+import { dispatchesFrom } from '../../utils/dispatchBatches.js';
 
 const OPEN = ['Pending', 'Partially Confirmed'];
 // What the booking path needs to know about a customer (as the FIFO pass reads it).
@@ -468,6 +469,10 @@ export const cancelInwardAllocation = async ({ orderId, lineId, seq, reason, act
       throw fail(409, 'This is a Tata partial picklist, not an inward allocation. Cancel it as a partial picklist — its units stay reserved for this booking.');
     }
     if (allocation.status === 'Cancelled') throw fail(409, 'This allocation is already cancelled.');
+    // Units of it on a dispatch picklist are promised to a dispatch (or gone).
+    if (dispatchesFrom(row, 'inward', seqNo).length > 0) {
+      throw fail(409, 'This allocation has units on a dispatch picklist. Cancel those picklists first.');
+    }
     const stage = allocation.status || 'PO Received';
     if (stage !== 'PO Received') {
       throw fail(409, `This allocation is already at "${stage}" and can no longer be cancelled.`);

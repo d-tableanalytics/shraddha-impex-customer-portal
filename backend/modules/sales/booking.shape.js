@@ -440,6 +440,23 @@ export const shapeBooking = (
         // Who drew a partial picklist (its creation time is `at`).
         createdByName: a.createdByName || null,
       })),
+      // Ready to Dispatch → Picklist → Dispatched entries, each drawn from one
+      // arrival of this line (utils/dispatchBatches.js). Entries of one
+      // picklist share `at`.
+      dispatches: (r.dispatches || []).map((d) => ({
+        seq: d.seq,
+        quantity: d.quantity,
+        at: d.at,
+        arrivalKind: d.arrivalKind,
+        arrivalSeq: d.arrivalSeq ?? null,
+        status: d.status || 'Ready for Dispatch',
+        statusAt: d.statusAt || null,
+        dispatchedAt: d.dispatchedAt || null,
+        createdByName: d.createdByName || null,
+        remarks: d.remarks || null,
+        cancelledAt: d.cancelledAt || null,
+        cancellationReason: d.cancellationReason || null,
+      })),
       // The rate this customer was given for this line and what it comes to.
       // Present only when the viewer may see pricing; absent, not zeroed, so a
       // template cannot mistake "not allowed to know" for "free".

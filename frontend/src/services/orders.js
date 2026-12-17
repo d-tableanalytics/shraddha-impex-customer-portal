@@ -398,6 +398,36 @@ export const ordersApi = {
     return response.data.data;
   },
 
+  /**
+   * Ready to Dispatch → Picklist: generate picklists from the selected
+   * ready rows — one per arrival unless `separateByArrival` is false.
+   */
+  generateDispatchPicklists: async (orderNumber, { items, separateByArrival, remarks, dispatchNow, dispatchDate }) => {
+    const response = await api.post(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/dispatch-picklists`,
+      { items, separateByArrival, remarks, dispatchNow, dispatchDate },
+    );
+    return response.data.data;
+  },
+
+  /** Confirm a dispatch picklist's dispatch (with its date) or delivery. */
+  setDispatchPicklistStatus: async (orderNumber, { at, status, dispatchDate }) => {
+    const response = await api.put(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/dispatch-picklists/status`,
+      { at, status, dispatchDate },
+    );
+    return response.data.data;
+  },
+
+  /** Cancel a dispatch picklist that has not been dispatched. */
+  cancelDispatchPicklist: async (orderNumber, { at, reason }) => {
+    const response = await api.delete(
+      `/orders/booking/${encodeURIComponent(orderNumber)}/dispatch-picklists`,
+      { data: { at, reason } },
+    );
+    return response.data.data;
+  },
+
   /** Cancel one UNPROCESSED partial picklist batch. */
   cancelPartialPicklist: async (orderNumber, lineId, seq, reason) => {
     const response = await api.delete(

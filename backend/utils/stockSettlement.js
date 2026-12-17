@@ -2,6 +2,7 @@ import Order, { LINE_ORDER } from '../models/Order.js';
 import Reservation from '../models/Reservation.js';
 import { findProductBySku, releaseStock, consumeStock, adjustConsumedQty } from './stockLedger.js';
 import { isPlaceholderPo } from './bookingLock.js';
+import { liveDispatches } from './dispatchBatches.js';
 
 /**
  * Settling the stock a booking holds, safely under concurrency.
@@ -69,12 +70,37 @@ export const indentsReleased = (rows, { keepShipped = false } = {}) => rows.flat
   // An allocation cancelled earlier already went back to its indent.
   .filter((a) => a.status !== 'Cancelled' && !(keepShipped && isShipped(a)))
   .map((a) => ({
-  skuCode: row.skuCode,
-  indentNumber: a.indentNumber || a.reservationId || null,
-  allocation: a.seq,
-  quantity: a.quantity,
-  ...(a.source === 'split' ? { source: 'split' } : {}),
-})));
+    skuCode: row.skuCode,
+    indentNumber: a.indentNumber || a.reservationId || null,
+    allocation: a.seq,
+    // With keepShipped, units of this allocation that already went out on a
+    // dispatch picklist were not released.
+    quantity: keepShipped
+      ? Math.max(0, (a.quantity || 0) - liveDispatches(row)
+        .filter((d) => d.arrivalKind === (a.source === 'split' ? 'split' : 'inward')
+          && Number(d.arrivalSeq) === Number(a.seq) && isShipped(d))
+        .reduce((n, d) => n + (d.quantity || 0), 0))
+      : a.quantity,
+    ...(a.source === 'split' ? { source: 'split' } : {}),
+  }))
+  .filter((e) => e.quantity > 0));
+
+/**
+ * A cancelled booking's DISPATCH PICKLISTS (utils/dispatchBatches.js): every
+ * one not yet dispatched is cancelled with it; with `keepShipped` the ones
+ * already Dispatched or Delivered keep the stage they reached, because those
+ * goods are with the customer. One already cancelled on its own keeps its own
+ * date and reason.
+ */
+export const releasedDispatches = (row, at, { keepShipped = false } = {}) => (
+  row.dispatches?.length
+    ? {
+      dispatches: row.dispatches.map((d) => (
+        d.status === 'Cancelled' || (keepShipped && isShipped(d)) ? d : { ...d, status: 'Cancelled', statusAt: at }
+      )),
+    }
+    : {}
+);
 
 const OPEN_INDENT = ['Pending', 'Partially Confirmed'];
 const indentNumberOf = (orderId) => orderId.replace(/^[A-Z]+-/, 'PI-');

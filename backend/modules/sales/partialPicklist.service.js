@@ -87,7 +87,7 @@ import { runInTransaction } from '../../utils/transaction.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { picklistBlockedBecause, eligibleQty } from './picklist.service.js';
 import {
-  bookingFullyDispatched, followsPartialDispatch, lineBreakdown, batchNumbers, isOverdue, DONE_STAGES,
+  bookingFullyDispatched, followsPartialDispatch, followsPiecewiseDispatch, lineBreakdown, batchNumbers, isOverdue, DONE_STAGES,
   picklistReference,
 } from '../../utils/tataDispatch.js';
 import { openBookingIndentQty } from '../../utils/stockSettlement.js';
@@ -98,6 +98,7 @@ import { parseIstDay, istDayStart, istYmd } from '../../utils/businessDay.js';
 import { sendPartialDispatchMail } from '../../utils/partialDispatchMail.js';
 import { notifyAdmins } from '../../utils/notify.js';
 import { currentProductFacts, boxKey } from './booking.shape.js';
+import { allocationOwnQty } from '../../utils/dispatchBatches.js';
 
 const fail = (status, message, code = 'TATA_PICKLIST') =>
   Object.assign(new Error(message), { statusCode: status, code });
@@ -669,7 +670,8 @@ export const notifyPartialDispatch = async ({ orderId, at, dispatchedAt = null }
         productName: facts.productNames.get(boxKey(r.skuCode, r.brand)) || null,
         skuCode: r.skuCode,
         bookedQty: b.bookedQty,
-        dispatchQty: onBatch(r).reduce((t, a) => t + qty(a.quantity), 0),
+        // Own units only: any drawn onto a dispatch picklist went out with it.
+        dispatchQty: onBatch(r).reduce((t, a) => t + allocationOwnQty(r, a), 0),
         dispatchedQty: b.dispatchedQty,
         remainingQty: remainingOf(b),
       };
@@ -753,7 +755,7 @@ export const afterBatchStatusChange = async ({ orderId, status, req, at = null, 
     const rows = await Order.find({ orderId }).sort(LINE_ORDER).lean();
     if (rows.length) {
       const customer = await ownerOf(rows);
-      if (followsPartialDispatch(rows, customer)) {
+      if (followsPiecewiseDispatch(rows, customer)) {
         const number = announce ? batchNumbers(rows, 'split').get(new Date(at).getTime()) ?? null : null;
         await completeIfFullyShipped({
           orderId,

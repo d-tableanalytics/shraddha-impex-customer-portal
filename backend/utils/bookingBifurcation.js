@@ -1,6 +1,7 @@
 import Order from '../models/Order.js';
 import { openIndentsByOrder, indentIdFor } from './bookingJourney.js';
 import Reservation from '../models/Reservation.js';
+import { allocationOwnQty } from './dispatchBatches.js';
 
 /**
  * BOOKING DATA BIFURCATION — the one place the three numbers are derived.
@@ -134,7 +135,13 @@ const qty = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
  */
 const splitShippedQty = (row) => (row.allocations || [])
   .filter((a) => a?.source === 'split' && a.status !== 'Cancelled' && DISPATCHED_STATUSES.includes(a.status))
-  .reduce((n, a) => n + qty(a.quantity), 0);
+  // Own units only: any drawn onto a dispatch picklist are counted below.
+  .reduce((n, a) => n + allocationOwnQty(row, a), 0)
+  // Ready-to-Dispatch picklists (utils/dispatchBatches.js, any customer type)
+  // go out in pieces the same way and are counted the same way.
+  + (row.dispatches || [])
+    .filter((d) => d?.status !== 'Cancelled' && DISPATCHED_STATUSES.includes(d.status))
+    .reduce((n, d) => n + qty(d.quantity), 0);
 
 /**
  * The empty split. Returned for a SKU or booking with nothing on it, so a
@@ -338,7 +345,7 @@ export const bifurcateSku = async (skuCode, brands = null) => {
   // (splitShippedQty), so this agrees with the booking-wise split.
   const rows = await Order.find(
     filter,
-    'orderId skuCode brand status stockState bookedQty requestedQty confirmedQty pendingQty company date createdAt allocations',
+    'orderId skuCode brand status stockState bookedQty requestedQty confirmedQty pendingQty company date createdAt allocations dispatches',
   ).lean();
 
   /**

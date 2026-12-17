@@ -26,7 +26,7 @@ import { processAvailableIndents } from '../inventory/indentAvailability.service
 import { recordAudit } from '../../utils/auditLog.js';
 import { runInTransaction } from '../../utils/transaction.js';
 import {
-  settleBooking, releasedAllocations, indentsReleased, closeBookingIndent,
+  settleBooking, releasedAllocations, releasedDispatches, indentsReleased, closeBookingIndent,
 } from '../../utils/stockSettlement.js';
 import { recordStockMovement } from '../../utils/dualWrite.js';
 import { reportStockDiscrepancy } from '../../utils/stockInvariant.js';
@@ -50,8 +50,9 @@ import {
   updatePartialPicklist, completeIfFullyShipped,
 } from '../sales/partialPicklist.service.js';
 import {
-  followsPartialDispatch, outstandingQty, shippedQty, batchNumbers, picklistReference,
+  followsPiecewiseDispatch, outstandingQty, shippedQty, batchNumbers, picklistReference,
 } from '../../utils/tataDispatch.js';
+import { dispatchesFrom } from '../../utils/dispatchBatches.js';
 
 // Pass `user` to restrict the lookup to that user's permitted brands, so a
 // product they cannot access resolves to null instead of being orderable by id.
@@ -925,7 +926,7 @@ export const cancelBooking = async (req, res, next) => {
       rows[0].user,
       'customerCategory email user name company preferences bookingCcEmails',
     ).lean();
-    const partial = followsPartialDispatch(rows, customer);
+    const partial = followsPiecewiseDispatch(rows, customer);
     const releaseQtyOf = (row) => (partial ? outstandingQty(row, 'Dispatched') : (row.confirmedQty || 0));
 
     // Release and cancel in one transaction that re-reads the booking: a second
@@ -961,6 +962,7 @@ export const cancelBooking = async (req, res, next) => {
           cancelledAt: now,
           cancellationReason: reason || null,
           ...releasedAllocations(row, now, { keepShipped: partial }),
+          ...releasedDispatches(row, now, { keepShipped: partial }),
         }),
         ctx: {
           workflow: 'booking-cancel',
@@ -1295,6 +1297,22 @@ export const updateAllocationBatchStatus = async (req, res, next) => {
         data: { at, status, lines: 0, changed: false },
         message: `${label} is already at "${stageLabel(status)}".`,
       });
+    }
+    /*
+     * An inward allocation that Ready-to-Dispatch picklists have been drawn
+     * from (utils/dispatchBatches.js) cannot step back before 'Ready for
+     * Dispatch': its units are on those picklists — some perhaps already out —
+     * and at 'PO Received' it could be cancelled, handing them back to stock.
+     */
+    if (kind === 'inward' && stageIndex(status) < stageIndex('Ready for Dispatch')) {
+      const drawn = entries.find(({ row, a }) => dispatchesFrom(row, 'inward', a.seq).length > 0);
+      if (drawn) {
+        return res.status(409).json({
+          success: false,
+          message: `${label} has units on a dispatch picklist, so it cannot go back before "Ready for Dispatch". `
+            + 'Cancel those picklists first if they have not been dispatched.',
+        });
+      }
     }
     if (kind === 'split') {
       const ahead = entries.find(({ a }) => stageIndex(stageOfEntry(a)) > stageIndex(status));

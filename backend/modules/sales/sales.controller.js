@@ -53,6 +53,7 @@ import { setSupplyDate, convertIndent, cancelIndent } from './msilSupply.service
 import { requestsForBooking, decideLine, pendingByOrder } from './picklistAccess.service.js';
 import { getBookingHistory as readBookingHistory } from './bookingHistory.service.js';
 import { listTataDispatches } from './tataDispatches.service.js';
+import { baseDispatchQty, liveDispatches } from '../../utils/dispatchBatches.js';
 
 /**
  * GET /sales/tata-dispatches?state=&status=&from=&to=&overdue=1&search=
@@ -955,17 +956,21 @@ const runUpdateItems = async (req, session) => {
   // they hold, change its SKU or drop it — that would leave allocations
   // describing units the line no longer has.
   for (const row of live) {
+    // Plus booking-time units on a Ready-to-Dispatch picklist (those drawn
+    // from an inward allocation are already inside it).
     const held = (row.allocations || [])
       .filter((a) => a.status !== 'Cancelled')
-      .reduce((n, a) => n + (a.quantity || 0), 0);
+      .reduce((n, a) => n + (a.quantity || 0), 0)
+      + baseDispatchQty(row);
     if (!held) continue;
     const line = incoming.find((l) => l.id && String(l.id) === String(row._id));
     if (!line || String(line.skuCode).trim() !== row.skuCode || Number(line.quantity) < held) {
       // A Tata partial picklist holds the line's units the same way (dispatched
       // or scheduled), so the same floor applies — named for what it is.
-      const onPicklists = (row.allocations || []).some((a) => a.source === 'split' && a.status !== 'Cancelled');
+      const onPicklists = (row.allocations || []).some((a) => a.source === 'split' && a.status !== 'Cancelled')
+        || liveDispatches(row).length > 0;
       throw Object.assign(
-        new Error(`${row.skuCode} has ${held} unit(s) ${onPicklists ? 'on partial picklists (dispatched or scheduled)' : 'in inward allocations'}; `
+        new Error(`${row.skuCode} has ${held} unit(s) ${onPicklists ? 'on picklists (dispatched or scheduled)' : 'in inward allocations'}; `
           + `it cannot be removed, re-coded or set below ${held}.`),
         { status: 400 },
       );

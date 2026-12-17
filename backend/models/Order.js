@@ -295,6 +295,44 @@ const orderSchema = new mongoose.Schema({
     }],
     default: undefined,
   },
+
+  /**
+   * DISPATCH PICKLISTS (Ready to Dispatch → Picklist → Dispatched), every
+   * customer type. Each entry is one SKU's share of one picklist — entries of
+   * one picklist share `at` — drawn from ONE arrival of this line: its
+   * booking-time stock ('booking'), one inward allocation ('inward') or one
+   * Tata partial dispatch ('split'); `arrivalSeq` = that allocation's seq. See utils/dispatchBatches.js and
+   * modules/sales/dispatchPicklist.service.js.
+   *
+   * Kept apart from `allocations` deliberately: these units are already held
+   * by the line, so nothing here adds to confirmedQty, releases stock or
+   * touches an indent. Generating, dispatching and cancelling write no ledger
+   * row. Undefined on lines that never had one.
+   */
+  dispatches: {
+    type: [{
+      _id: false,
+      seq: { type: Number, required: true },
+      quantity: { type: Number, required: true, min: 1 },
+      at: { type: Date, required: true },
+      arrivalKind: { type: String, enum: ['booking', 'inward', 'split'], required: true },
+      arrivalSeq: { type: Number, default: null },
+      // 'Ready for Dispatch' (picklist generated) → 'Dispatched' → 'Delivered';
+      // 'Cancelled' while not yet dispatched.
+      status: { type: String, default: 'Ready for Dispatch' },
+      statusAt: { type: Date, default: null },
+      statusBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      dispatchedAt: { type: Date, default: null },
+      dispatchedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdByName: { type: String, default: null },
+      remarks: { type: String, default: null },
+      cancelledAt: { type: Date, default: null },
+      cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      cancellationReason: { type: String, default: null },
+    }],
+    default: undefined,
+  },
 }, { timestamps: true });
 
 // Compound indexes

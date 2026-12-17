@@ -87,7 +87,13 @@ const awaitingDispatchBySku = async (skuCodes) => {
     Order.distinct('orderId', {
       stockState: 'consumed',
       status: { $ne: 'Cancelled' },
-      allocations: { $elemMatch: { source: 'split', status: { $ne: 'Cancelled' } } },
+      // A Tata partial picklist, or a Ready-to-Dispatch picklist on any
+      // booking (utils/dispatchBatches.js): either way the booking goes out in
+      // pieces and its unshipped units are still on the shelf.
+      $or: [
+        { allocations: { $elemMatch: { source: 'split', status: { $ne: 'Cancelled' } } } },
+        { dispatches: { $elemMatch: { status: { $ne: 'Cancelled' } } } },
+      ],
     }),
   ]);
   if (tata.length === 0 && partialBookings.length === 0) return result;
@@ -97,7 +103,7 @@ const awaitingDispatchBySku = async (skuCodes) => {
     stockState: 'consumed',
     status: { $ne: 'Cancelled' },
     $or: [{ user: { $in: tata.map((u) => u._id) } }, { orderId: { $in: partialBookings } }],
-  }, 'orderId skuCode brand confirmedQty allocations').lean();
+  }, 'orderId skuCode brand confirmedQty allocations dispatches').lean();
 
   for (const row of rows) {
     const units = outstandingQty(row);

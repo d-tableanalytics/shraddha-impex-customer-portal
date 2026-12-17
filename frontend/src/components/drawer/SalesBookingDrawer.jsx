@@ -21,8 +21,11 @@ import { canEditBooking, canAmendBookingItems, canRaisePo, poBlockedReason, canV
 import { PoConfirmModal } from "../modal/PoConfirmModal";
 import { PicklistPreview } from "../pricing/PicklistPreview";
 import { PriceTypeSelector } from "../pricing/PriceTypeSelector";
-import { picklistFromSalesBooking, allocationPicklistFromSalesBooking } from "../../utils/picklistDocument";
+import {
+  picklistFromSalesBooking, allocationPicklistFromSalesBooking, dispatchPicklistFromSalesBooking, readyPicklistFromSalesBooking,
+} from "../../utils/picklistDocument";
 import { AllocationsSection } from "./AllocationsSection";
+import { DispatchWorkflowSection } from "./DispatchWorkflowSection";
 import { SuccessfullyBookedSection } from "./SuccessfullyBookedSection";
 import { IndentsSection } from "./IndentsSection";
 import { BookingStatusControl, reportStatusChange } from "./BookingStatusControl";
@@ -94,6 +97,7 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
     selected, close: closeSelected, saveItems, raisePo, setPricing, setManualPricing, reorderLines, saving, reloadSelected,
     updateAllocationBatchStatus, updateBookingStatus, cancelBooking, cancelInwardAllocation, openHistory,
     generatePartialPicklist, cancelPartialPicklist, updatePartialPicklist,
+    generateDispatchPicklists, setDispatchPicklistStatus, cancelDispatchPicklist,
   } = useSalesStore();
   const { user } = useUserStore();
   const close = onClose || closeSelected;
@@ -2328,6 +2332,62 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               canCancelAllocation={(allocation) => (allocation.source === "split"
                 ? mayGeneratePartialPicklist
                 : mayAmendInwardAllocation)}
+            />
+
+            {/* Ready to Dispatch → Dispatched, every customer type. Material
+                appears under Ready to Dispatch when the booking status — or an
+                allocation's own status (inward allocation or Tata partial
+                dispatch) — is set to Ready for Dispatch, with ONE picklist for
+                the whole table shown automatically; Dispatch moves the chosen quantities straight to
+                Dispatched, each batch under its own picklist number. Needs the
+                PO; moves no stock. Behind manage_orders. */}
+            <DispatchWorkflowSection
+              lines={(selected.lines || []).map((l) => ({ ...l, lineId: l.id }))}
+              orderId={selected.orderId}
+              bookingDate={selected.date || null}
+              indentBySku={indentBySku}
+              canManage={mayManageOrders && bookingStage !== "Cancelled" && selected.poStatus !== "Cancelled"}
+              poRaised={Boolean(locked)}
+              blockedReason={dirty ? "Save your changes first." : null}
+              onDispatch={async ({ items, separateByArrival, dispatchDate }) => {
+                const res = await generateDispatchPicklists(selected.orderId, {
+                  items, separateByArrival, dispatchNow: true, dispatchDate,
+                });
+                if (res.success) {
+                  const made = res.data?.picklists || [];
+                  const units = made.reduce((n, p) => n + p.lines.reduce((m, l) => m + l.quantity, 0), 0);
+                  toast.success(`${units} pcs dispatched (${made.map((p) => p.reference).join(", ")}).`
+                    + (res.data?.bookingStatus ? ` Every unit is out — the booking is now ${stageLabel(res.data.bookingStatus)}.` : ""));
+                }
+                return res;
+              }}
+              onSetStatus={async (picklist, status, dispatchDate) => {
+                const res = await setDispatchPicklistStatus(selected.orderId, { at: picklist.at, status, dispatchDate });
+                if (res.success) {
+                  toast.success(res.data?.changed === false
+                    ? `Picklist ${picklist.number} is already ${status}.`
+                    : `Picklist ${picklist.number} marked ${status}.`
+                      + (res.data?.bookingStatus ? ` Every unit is out — the booking is now ${stageLabel(res.data.bookingStatus)}.` : ""));
+                } else toast.error(res.error);
+                return res;
+              }}
+              onCancel={async (picklist, reason) => {
+                const res = await cancelDispatchPicklist(selected.orderId, { at: picklist.at, reason });
+                if (res.success) toast.success(`Picklist ${picklist.number} released; its units are ready to dispatch again.`);
+                return res;
+              }}
+              onViewReadyPicklist={(items) => setAllocationDoc(readyPicklistFromSalesBooking(selected, items, { showBoxNo }))}
+              onDownloadReadyPicklist={async (items) => {
+                const ok = await handlePicklistPdf(readyPicklistFromSalesBooking(selected, items, { showBoxNo }));
+                if (!ok) toast.error("The PDF could not be generated.");
+              }}
+              onViewPicklist={(picklist) => setAllocationDoc(
+                dispatchPicklistFromSalesBooking(selected, picklist, { showBoxNo }),
+              )}
+              onDownloadPicklist={async (picklist) => {
+                const ok = await handlePicklistPdf(dispatchPicklistFromSalesBooking(selected, picklist, { showBoxNo }));
+                if (!ok) toast.error("The PDF could not be generated.");
+              }}
             />
           </div>
 
