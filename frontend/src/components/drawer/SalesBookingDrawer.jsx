@@ -728,6 +728,19 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
     return was ? Number(was.quantity) : null;
   };
 
+  /*
+   * Has the desk changed THIS row since the last save? A new line always has;
+   * a saved one when its SKU or quantity differs from what is on the booking.
+   * Decides where the row's own Save button shows, so an edit can be saved
+   * where it was made instead of from the footer below the whole booking.
+   */
+  const savedLines = new Map(toDraft(selected).map((l) => [String(l.id), l]));
+  const lineChanged = (line) => {
+    if (!line.id) return true;
+    const was = savedLines.get(String(line.id));
+    return !was || was.skuCode !== line.skuCode || Number(was.quantity) !== Number(line.quantity);
+  };
+
   const handleSave = async () => {
     if (draft.length === 0) return toast.error("A booking must keep at least one line.");
     for (const l of draft) {
@@ -1950,6 +1963,24 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
                             >
                               Multiple of {multipleFor(line)}
                             </p>
+                          )}
+                          {/* Save from the row that was edited. The booking
+                              saves as ONE draft (the edit endpoint takes every
+                              line), so this is the footer's Save changes -
+                              same checks, same request - placed where the
+                              edit happened rather than below the booking. */}
+                          {editable && lineChanged(line) && (
+                            <button
+                              type="button"
+                              onClick={handleSave}
+                              disabled={saving}
+                              title="Save all changes to this booking"
+                              aria-label={`Save changes${line.skuCode ? ` (${line.skuCode})` : ""}`}
+                              className="mt-1.5 w-full inline-flex items-center justify-center gap-1 text-[11px] font-bold text-primary-700 bg-primary-50 border border-primary-200 px-2 py-1 rounded-lg hover:bg-primary-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                              Save
+                            </button>
                           )}
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap text-sm font-semibold text-slate-700">
