@@ -408,7 +408,14 @@ export const UserManagement = ({ audience = 'internal' }) => {
 
   // Admin manages every account; Sales manages CUSTOMER accounts only. The
   // server enforces both — this decides what the screen offers.
-  const mayOpen = canOpenUserManagement(user);
+  //
+  // Customer Management also opens on its own View cell
+  // (administration.customers.view), the same question the route asks. An
+  // account on per-user permissions holds only the cell's new key
+  // (view_customer_users), not the older manage_* keys, and was let through the
+  // route only to be refused here.
+  const mayOpen = canOpenUserManagement(user)
+    || (isCustomerAudience && canAction(user, 'administration', 'customers', 'view'));
   const isAdmin = canManageAllUsers(user);
 
   /**
