@@ -680,6 +680,11 @@ export const restoreBackorder = async (req, res, next) => {
       // this one was going out with no Cc at all.
       sendEmail(customer.email, subject, body, {
         cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC],
+        emailKey: 'indent.backInStock',
+        context: {
+          customerName, customerEmail: customer.email, company: customer.company || '',
+          skuCode: reservation.skuCode, quantity: reservation.quantity, reference: reservation.reservationId,
+        },
       }).catch((e) =>
         console.error('[restoreBackorder] email error', e)
       );

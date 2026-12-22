@@ -29,6 +29,7 @@ import Order, { LINE_ORDER } from '../models/Order.js';
 import Reservation from '../models/Reservation.js';
 import User from '../models/User.js';
 import { sendEmail } from './mailer.js';
+import { isEmailEnabled } from './emailConfig.js';
 import { COMPANY_CC } from './mailRecipients.js';
 import { creatorEmailsForOrder } from './bookingRecipients.js';
 import { openIndentLinesFor } from './bookingJourney.js';
@@ -471,6 +472,12 @@ export async function sendDeliverySchedule(customer, { orderId = null } = {}) {
     // send a table of nothing.
     if (!mail) return { sent: false, total: 0, reason: 'nothing scheduled' };
 
+    // Switched off in Admin → Email Settings: report it as not sent, before
+    // any attachment is rendered for it.
+    if (!(await isEmailEnabled('schedule.updated'))) {
+      return { sent: false, total: mail.total, reason: 'switched off in Email Settings' };
+    }
+
     /*
      * The booking that triggered this, in full.
      *
@@ -505,6 +512,13 @@ export async function sendDeliverySchedule(customer, { orderId = null } = {}) {
     await sendEmail(record.email, mail.subject, html, {
       cc: [...(record.bookingCcEmails || []), ...COMPANY_CC, ...creatorCc],
       ...(attachments.length ? { attachments } : {}),
+      emailKey: 'schedule.updated',
+      context: {
+        customerName: record.user || record.customerName || record.company || 'Customer',
+        customerEmail: record.email,
+        company: record.company || '',
+        orderId: orderId || '',
+      },
     });
     return { sent: true, total: mail.total, attachments: attachments.length };
   } catch (err) {

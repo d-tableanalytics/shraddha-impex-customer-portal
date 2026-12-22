@@ -1449,6 +1449,14 @@ export const updateBookingItems = async (req, res, next) => {
         // Copied to the staff member who placed the booking, if the desk did.
         await sendEmail(to, `Quantities updated on your booking ${req.params.orderId}`, body, {
           cc: bookingCc(customer, updated),
+          emailKey: 'booking.quantityUpdated',
+          context: {
+            customerName: customer?.user || customer?.company || updated[0].company || 'Customer',
+            customerEmail: to,
+            company: customer?.company || updated[0].company || '',
+            orderId: req.params.orderId,
+            editorName: req.user.user || req.user.email || '',
+          },
         });
       })().catch((e) =>
         console.error('[updateBookingItems] quantity-change email failed:', e.message));
@@ -1914,6 +1922,15 @@ export const raisePo = async (req, res, next) => {
             // Copied to the staff member who placed the booking, if the desk did.
             cc: bookingCc(customer, updated),
             ...(parts.attachments.length ? { attachments: parts.attachments } : {}),
+            emailKey: 'po.raised',
+            context: {
+              customerName: customer?.customerName || customer?.user || customer?.company
+                || updated[0].company || 'Customer',
+              customerEmail: to,
+              company: customer?.company || updated[0].company || '',
+              orderId,
+              poNumber,
+            },
           });
         })().catch((e) => console.error('[raisePo] email error', e));
       }

@@ -24,6 +24,7 @@
  */
 
 import { sendEmail } from './mailer.js';
+import { isEmailEnabled } from './emailConfig.js';
 import { COMPANY_CC, supportRecipients } from './mailRecipients.js';
 import { isPurchaseOrder } from './transactionTerms.js';
 import { buildBookingJourney, indentOnlyJourney, journeyTablesHtml } from './bookingJourney.js';
@@ -230,11 +231,27 @@ const bookingTable = (summary = [], { audience = 'customer' } = {}) => {
  *
  * @returns {{customer: 'sent'|'failed'|'skipped', support: 'sent'|'failed'|'skipped'}}
  */
-const deliver = async ({ customer, subject, customerBody, supportSubject, supportBody, tag, extraCc = [] }) => {
+const deliver = async ({
+  customer, subject, customerBody, supportSubject, supportBody, tag, extraCc = [],
+  // Admin → Email Settings: the customer mail and the support copy are two
+  // separate emails there, each with its own switch and template.
+  emailKey = null, supportEmailKey = null, context = {},
+}) => {
+  const fullContext = {
+    customerName: customer?.user || customer?.name || customer?.company || 'Customer',
+    customerEmail: customer?.email || '',
+    company: customer?.company || '',
+    ...context,
+  };
+
   const toCustomer = async () => {
     if (!customer?.email || customer?.preferences?.emailNotifications === false) {
       console.warn(`[${tag}] no customer mail: `
         + (customer?.email ? 'email notifications are switched off for this account.' : 'no address on the account.'));
+      return 'skipped';
+    }
+    if (!(await isEmailEnabled(emailKey))) {
+      console.info(`[${tag}] no customer mail: switched off in Email Settings.`);
       return 'skipped';
     }
     // `extraCc` is the Sales Person or Admin who placed the booking on the
@@ -242,6 +259,8 @@ const deliver = async ({ customer, subject, customerBody, supportSubject, suppor
     // of it. The customer stays the To: address whoever pressed the button.
     const ok = await sendEmail(customer.email, subject, customerBody, {
       cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...extraCc],
+      emailKey,
+      context: fullContext,
     }).catch((e) => {
       console.error(`[${tag}] customer mail threw for ${customer.email}:`, e.message);
       return false;
@@ -259,7 +278,13 @@ const deliver = async ({ customer, subject, customerBody, supportSubject, suppor
       console.warn(`[${tag}] no Support Team address is configured (set SUPPORT_TEAM_EMAILS).`);
       return 'skipped';
     }
-    const ok = await sendEmail(support.to, supportSubject, supportBody, { cc: support.cc })
+    if (!(await isEmailEnabled(supportEmailKey))) {
+      console.info(`[${tag}] no support mail: switched off in Email Settings.`);
+      return 'skipped';
+    }
+    const ok = await sendEmail(support.to, supportSubject, supportBody, {
+      cc: support.cc, emailKey: supportEmailKey, context: fullContext,
+    })
       .catch((e) => {
         console.error(`[${tag}] support mail threw:`, e.message);
         return false;
@@ -347,6 +372,9 @@ export const sendIndentRaisedMails = async ({
     supportBody,
     tag: 'Indent Raised',
     extraCc,
+    emailKey: 'indent.raised',
+    supportEmailKey: 'indent.raised.support',
+    context: { indentId, units, poNumber: poNumber || '' },
   });
 };
 
@@ -488,6 +516,12 @@ export const sendBookingMails = async ({
     supportBody,
     tag: 'Booking Confirmed',
     extraCc,
+    emailKey: 'booking.confirmed',
+    supportEmailKey: 'booking.confirmed.support',
+    context: {
+      orderId: orderNumber, poNumber: poNumber || '', indentId: indentId || '',
+      totalConfirmed, totalPending,
+    },
   });
 };
 
@@ -560,6 +594,9 @@ export const sendMaterialInwardMails = async ({ customer, lines, reference, extr
     supportBody,
     tag: 'Material Inward',
     extraCc,
+    emailKey: 'indent.materialInward',
+    supportEmailKey: 'indent.materialInward.support',
+    context: { reference: reference || '' },
   });
 };
 
@@ -573,6 +610,11 @@ export const sendAutoBookSupportMail = async ({ customer, orderNumber, lines, du
   const support = supportRecipients();
   if (!support) {
     console.warn('[Indent Auto-Book] no Support Team address is configured (set SUPPORT_TEAM_EMAILS).');
+    return 'skipped';
+  }
+
+  if (!(await isEmailEnabled('indent.autoBooked.support'))) {
+    console.info('[Indent Auto-Book] no support mail: switched off in Email Settings.');
     return 'skipped';
   }
 
@@ -606,7 +648,14 @@ export const sendAutoBookSupportMail = async ({ customer, orderNumber, lines, du
       ? `[Support] ${total} units allocated to ${orderNumber} from ${name}'s indent`
       : `[Support] Booking ${orderNumber} auto-raised from ${name}'s indent — ${total} units`,
     body,
-    { cc: support.cc },
+    {
+      cc: support.cc,
+      emailKey: 'indent.autoBooked.support',
+      context: {
+        customerName: name, customerEmail: customer?.email || '', company: customer?.company || '',
+        orderId: orderNumber, units: total,
+      },
+    },
   ).catch((e) => {
     console.error('[Indent Auto-Book] support mail threw:', e.message);
     return false;

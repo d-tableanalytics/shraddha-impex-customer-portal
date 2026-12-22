@@ -152,6 +152,8 @@ export const runWeeklyInventoryReport = async ({
       maxAttempts: config.maxEmailAttempts,
       run,
       tag: TAG,
+      emailKey: 'report.inventoryWeekly',
+      context: { periodLabel: occurrence.label },
     });
 
     run.durationMs = Date.now() - started;

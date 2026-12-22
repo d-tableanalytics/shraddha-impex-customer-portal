@@ -107,6 +107,7 @@ export const CELL_KEYS = {
   "administration.overview": { view: ["view_admin_overview", "view_users", "view_roles", "manage_users", "manage_roles"] },
   "administration.customers": { view: ["view_customer_users", "manage_customer_users", "manage_users"], create: ["create_customer_users", "manage_customer_users", "manage_users"], edit: ["edit_customer_users", "manage_customer_users", "manage_users"], delete: ["delete_customer_users", "manage_users"] },
   "administration.users": { view: ["view_users", "manage_users"], create: ["create_users"], edit: ["edit_users"], delete: ["delete_users"] },
+  "administration.email_settings": { view: ["view_email_settings"], edit: ["manage_email_settings"] },
 };
 
 /** The keys behind one cell's action, or null when this bundle does not know the cell. */

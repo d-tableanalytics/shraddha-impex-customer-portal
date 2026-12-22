@@ -165,6 +165,9 @@ export const PERMISSIONS = {
   CREATE_CUSTOMER_USERS: "create_customer_users",
   EDIT_CUSTOMER_USERS: "edit_customer_users",
   DELETE_CUSTOMER_USERS: "delete_customer_users",
+  // Admin → Email Settings (backend/config/permissions.js).
+  VIEW_EMAIL_SETTINGS: "view_email_settings",
+  MANAGE_EMAIL_SETTINGS: "manage_email_settings",
 
   /** Choose which tier price a booking is quoted at. MIRRORS the backend. */
   SET_BOOKING_PRICING: "set_booking_pricing",

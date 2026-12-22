@@ -25,6 +25,7 @@
  */
 
 import { sendEmail } from './mailer.js';
+import { isEmailEnabled } from './emailConfig.js';
 import { esc, customerBlock } from './indentMail.js';
 import { COMPANY_CC } from './mailRecipients.js';
 import { bookingCc } from './bookingRecipients.js';
@@ -121,6 +122,15 @@ export const sendBookingCancellationMail = async ({
     customer, orderId, status, reason, automatic, lines, stockReturned, endedAt,
   });
 
+  // Admin → Email Settings: switched off means nobody is mailed, the staff
+  // member included — that is what "off" means to the person who turned it off.
+  const emailKey = status === 'Expired' ? 'booking.expired' : 'booking.cancelled';
+  if (!(await isEmailEnabled(emailKey))) {
+    const reason = 'This email is switched off in Email Settings.';
+    console.info(`[Booking ${status}] ${orderId}: not mailed — ${reason}`);
+    return { state: 'skipped', recipient: customer?.email || null, subject: mail.subject, reason };
+  }
+
   const skipReason = !customer?.email
     ? 'No email address on the customer account.'
     : customer?.preferences?.emailNotifications === false
@@ -158,7 +168,17 @@ export const sendBookingCancellationMail = async ({
     : mail.body;
 
   let error = null;
-  const ok = await sendEmail(to, mail.subject, body, { cc }).catch((e) => {
+  const ok = await sendEmail(to, mail.subject, body, {
+    cc,
+    emailKey,
+    context: {
+      customerName: customer?.user || customer?.name || customer?.company || 'Customer',
+      customerEmail: customer?.email || '',
+      company: customer?.company || '',
+      orderId,
+      reason: reason || '',
+    },
+  }).catch((e) => {
     error = e?.message || String(e);
     return false;
   });

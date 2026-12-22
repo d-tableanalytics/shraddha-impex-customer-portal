@@ -2,7 +2,8 @@ import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { isBlockedRecipient, stripBlocked } from './mailRecipients.js';
+import { isBlockedRecipient, stripBlocked, COMPANY_CC } from './mailRecipients.js';
+import { resolveEmail, wrapInShell, fromLine, DEFAULT_SHELL } from './emailConfig.js';
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || 'smtp.ethereal.email',
@@ -29,12 +30,42 @@ const transporter = nodemailer.createTransport({
  *        a booking must not fail because its confirmation bounced. A SCHEDULED
  *        REPORT is the opposite case: delivery is the entire job, so its caller
  *        needs the error itself to decide whether to retry and what to record.
+ * @param {string}  [options.emailKey]  Which email this is (utils/emailCatalog.js).
+ *        Admin → Email Settings applies to it: on/off, subject and body
+ *        overrides, company Cc and extra Cc. Without a key, or with nothing
+ *        configured, the mail goes out exactly as built here.
+ * @param {object}  [options.context]  Values for the template's placeholders.
+ * @param {boolean} [options.ignoreDisabled]  Send even if switched off (test sends).
  */
 // The shell around every notification. Named for the PORTAL, not for one of
 // the things it carries: the same portal handles bookings, purchase orders and
 // indents, and signing a purchase-order mail as the "Booking Portal" is what
 // made those mails read as being about something else.
-export const sendEmail = async (to, subject, htmlBody, options = {}) => {
+export const sendEmail = async (to, rawSubject, rawHtmlBody, options = {}) => {
+  /*
+   * Admin → Email Settings. Resolved FIRST so a switched-off email stops here,
+   * and so the subject/body below are the ones actually sent. With no key or
+   * nothing configured this returns the inputs unchanged; it never throws.
+   */
+  let resolved;
+  try {
+    resolved = await resolveEmail({
+      key: options.emailKey || null, subject: rawSubject, html: rawHtmlBody, context: options.context || {},
+    });
+  } catch (err) {
+    console.error('[Mailer] Email settings could not be applied — sending the default:', err.message);
+    resolved = {
+      skip: null, subject: rawSubject, html: rawHtmlBody, includeCompanyCc: true, extraCc: [],
+      shell: DEFAULT_SHELL, senderName: null,
+    };
+  }
+  if (resolved.skip && !options.ignoreDisabled) {
+    console.info(`[Mailer] Not sent — ${resolved.skip} (${options.emailKey}). To: ${to}`);
+    return false;
+  }
+  const subject = resolved.subject;
+  const htmlBody = resolved.html;
+
   // Last line of defence for the blocklist: every notification in the app goes
   // through here, so filtering at this point covers call paths that assemble
   // their recipients from a customer record without consulting mailRecipients.
@@ -47,9 +78,20 @@ export const sendEmail = async (to, subject, htmlBody, options = {}) => {
   // everywhere below, so no call site has to care which it passed.
   const attachments = Array.isArray(options.attachments) ? options.attachments : [];
 
+  // Per-email recipient settings: the company Cc can be dropped from one email,
+  // and extra addresses copied on it. Both still pass the blocklist below.
+  const companyCc = new Set(COMPANY_CC.map((a) => String(a).trim().toLowerCase()));
+  const requestedCc = Array.isArray(options.cc) ? options.cc : options.cc ? [options.cc] : [];
+  const ccInput = [
+    ...(resolved.includeCompanyCc
+      ? requestedCc
+      : requestedCc.filter((a) => !companyCc.has(String(a).trim().toLowerCase()))),
+    ...resolved.extraCc,
+  ];
+
   // Accept a single string or an array; drop blanks and de-duplicate against `to`.
   const cc = [...new Set(
-    stripBlocked(Array.isArray(options.cc) ? options.cc : options.cc ? [options.cc] : [])
+    stripBlocked(ccInput)
       .map((a) => String(a).trim())
       .filter(Boolean)
       .filter((a) => a.toLowerCase() !== String(to).trim().toLowerCase())
@@ -85,22 +127,15 @@ export const sendEmail = async (to, subject, htmlBody, options = {}) => {
 
   try {
     const info = await transporter.sendMail({
-      from: process.env.EMAIL_FROM || '"Shraddha Impex Portal" <no-reply@example.com>',
+      // The address is always EMAIL_FROM; Email Settings can change only the name.
+      from: fromLine(resolved.senderName),
       to,
       ...(cc.length ? { cc } : {}),
       ...(attachments.length ? { attachments } : {}),
       subject,
-      html: `
-        <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
-          <h2 style="color: #1a5b9e;">Shraddha Impex Portal Notification</h2>
-          <div style="border-top: 2px solid #eee; padding-top: 15px; font-size: 14px; line-height: 1.6;">
-            ${htmlBody}
-          </div>
-          <p style="margin-top: 30px; font-size: 12px; color: #777;">
-            This is an automated email from the Shraddha Impex Portal. Please do not reply directly to this message.
-          </p>
-        </div>
-      `,
+      // The header and footer come from Email Settings; unset, they are the
+      // portal's standard ones, so the markup is unchanged.
+      html: wrapInShell(htmlBody, resolved.shell),
     });
     
     console.log(`[Mailer] Message sent to ${to}: ${info.messageId}`);

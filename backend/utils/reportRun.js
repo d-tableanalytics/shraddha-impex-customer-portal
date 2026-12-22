@@ -111,13 +111,17 @@ export const describeRefusal = (claim) => {
  */
 export const sendReportWithRetries = async ({
   to, cc, subject, html, attachments, maxAttempts, run, tag,
+  // Admin → Email Settings template for this report (utils/emailCatalog.js).
+  emailKey = null, context = {},
 }) => {
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     run.emailAttempts = attempt;
     try {
-      await sendEmail(to, subject, html, { cc, attachments, throwOnError: true });
+      await sendEmail(to, subject, html, {
+        cc, attachments, throwOnError: true, emailKey, context,
+      });
       return { sent: true, attempts: attempt };
     } catch (error) {
       lastError = error;
@@ -152,6 +156,7 @@ export const alertReportFailure = async ({
        <pre style="background:#f1f5f9;padding:10px;border-radius:4px;font-size:12px;">${retryCommand}</pre>
        <p style="font-size:12px;color:#64748b;">What went wrong:</p>
        <ul style="font-size:12px;color:#334155;">${errors.map((e) => `<li>${e}</li>`).join('')}</ul>`,
+      { emailKey: 'report.failure', context: { reportName, periodLabel } },
     );
   } catch (error) {
     console.error(`${tag} Could not send the failure alert either: ${error.message}`);

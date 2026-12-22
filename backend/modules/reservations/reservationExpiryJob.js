@@ -104,6 +104,13 @@ const STAGES = {
  *        — so the reminder goes to the person who can act on it, and says
  *        whose booking it would be.
  */
+/** Each stage's email in Admin → Email Settings (utils/emailCatalog.js). */
+const STAGE_EMAIL_KEYS = {
+  firstReminder: 'selection.reminder',
+  finalReminder: 'selection.finalReminder',
+  expired: 'selection.expired',
+};
+
 const notifyStage = async (stageKey, recipient, items, onBehalfOf = null) => {
   const stage = STAGES[stageKey];
   const name = recipient.user || recipient.company || 'there';
@@ -139,7 +146,11 @@ const notifyStage = async (stageKey, recipient, items, onBehalfOf = null) => {
      <p>${stage.outro(items)}</p>`,
     // Copied to the company addresses like every other customer-facing mail —
     // these expiry warnings were going out with no Cc at all.
-    { cc: [...(recipient.bookingCcEmails || []), ...COMPANY_CC] },
+    {
+      cc: [...(recipient.bookingCcEmails || []), ...COMPANY_CC],
+      emailKey: STAGE_EMAIL_KEYS[stageKey],
+      context: { recipientName: name, customerName: customerName || name, itemCount: items.length },
+    },
   );
 };
 

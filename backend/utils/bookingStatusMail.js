@@ -17,6 +17,8 @@
  */
 
 import { sendEmail } from './mailer.js';
+import { isEmailEnabled } from './emailConfig.js';
+import { STATUS_EMAIL_KEYS } from './emailCatalog.js';
 import { COMPANY_CC } from './mailRecipients.js';
 import { esc, customerBlock } from './indentMail.js';
 import { stageOf, stageIndex, stageLabel, stageCopy, BOOKING_LIFECYCLE } from './bookingLifecycle.js';
@@ -199,13 +201,34 @@ export const sendBookingStatusMail = async ({
     return { state: 'skipped', recipient: customer.email, subject: mail.subject, reason };
   }
 
+  // Admin → Email Settings: one switch per stage. Recorded on the timeline as
+  // skipped with the reason, never as a failed send.
+  const emailKey = STATUS_EMAIL_KEYS[stageOf(status)?.key] || null;
+  if (emailKey && !(await isEmailEnabled(emailKey))) {
+    const reason = 'This email is switched off in Email Settings.';
+    console.info(`[Booking Status] ${orderId} → ${status}: ${reason}`);
+    return { state: 'skipped', recipient: customer.email, subject: mail.subject, reason };
+  }
+
   const cc = [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...extraCc];
 
   // sendEmail already swallows SMTP errors and returns false; the catch is for
   // the ones it cannot — a transport that throws synchronously on a malformed
   // address, say. Either way the caller gets a verdict, never an exception.
   let error = null;
-  const ok = await sendEmail(customer.email, mail.subject, mail.body, { cc }).catch((e) => {
+  const ok = await sendEmail(customer.email, mail.subject, mail.body, {
+    cc,
+    emailKey,
+    context: {
+      customerName: customer?.user || customer?.name || customer?.company || 'Customer',
+      customerEmail: customer.email,
+      company: customer?.company || '',
+      orderId,
+      poNumber: poNumber || '',
+      status: stageLabel(status),
+      previousStatus: previousStatus ? stageLabel(previousStatus) : '',
+    },
+  }).catch((e) => {
     error = e?.message || String(e);
     return false;
   });

@@ -1206,6 +1206,27 @@ export const MODULES = [
         legacyView: ['manage_users'],
       },
       {
+        key: 'email_settings',
+        label: 'Email Settings',
+        path: '/admin/email-settings',
+        icon: 'Mail',
+        /*
+         * CUSTOMER PORTAL ONLY. Every email it controls is sent by this portal;
+         * the settings are stored per portal, so the Employee Portal neither
+         * shows nor reads them.
+         *
+         * Two keys: View reads the switches, templates, recipients, report
+         * schedules and history; Edit changes them, resets a template and sends
+         * a test email. Nobody holds either by default except through the
+         * wildcard - access is given in Roles & Permissions.
+         */
+        portals: [PORTALS.CUSTOMER],
+        actions: {
+          view: ['view_email_settings'],
+          edit: ['manage_email_settings'],
+        },
+      },
+      {
         key: 'roles',
         label: 'Roles & Permissions',
         path: '/admin/permissions',

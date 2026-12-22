@@ -131,6 +131,8 @@ export const runWeeklyHistoryReport = async ({
       maxAttempts: config.maxEmailAttempts,
       run,
       tag: TAG,
+      emailKey: 'report.historyWeekly',
+      context: { periodLabel: period.label },
     });
 
     run.durationMs = Date.now() - started;

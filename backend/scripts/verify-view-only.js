@@ -66,6 +66,9 @@ const ALLOWED_WRITES = new Map([
   ['POST /items/lookup', 'a bulk SKU LOOKUP — a read that takes a body because the list of codes is too long for a query string'],
   ['POST /alerts/notifications/read', "marks the CALLER'S OWN alert notifications read; authorised by identity, like /auth/me"],
   ['POST /notifications/read', "marks the CALLER'S OWN notifications read; authorised by identity"],
+  // Email Settings: renders a DRAFT template with sample data and returns it.
+  // Nothing is stored or sent (send-test is a separate route needing Edit).
+  ['POST /templates/:key/preview', 'renders an email template draft for preview; stores and sends nothing'],
   // The user routes admit on entry and then check the matrix cell for the
   // ACTION against the TARGET account's role, which no route guard can express
   // (`denyIfOutOfScope` in modules/users/user.controller.js). The HTTP tests in

@@ -368,10 +368,16 @@ export const requestLoginOtp = async (req, res, next) => {
      * works — their next attempt would be refused by the resend cooldown for a
      * code they never received.
      */
+    // `auth.otp` is a LOCKED email in Email Settings: its wording can be
+    // edited, but it can never be switched off.
     const sent = await sendEmail(
       user.email,
       OTP_EMAIL_SUBJECT,
       otpEmailBody({ code: issued.code, name: user.user || null }),
+      {
+        emailKey: 'auth.otp',
+        context: { code: issued.code, name: user.user || '', minutes: Math.round(OTP_TTL_MS / 60000) },
+      },
     );
 
     if (!sent) {

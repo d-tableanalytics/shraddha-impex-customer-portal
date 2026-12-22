@@ -106,6 +106,52 @@ export const supportRecipients = () => {
   return { to, cc };
 };
 
+/*
+ * ── Admin → Email Settings overrides ────────────────────────────────────────
+ *
+ * The lists above are what .env (or the code default) says, and they stay the
+ * DEFAULT. An administrator can replace them from Email Settings; the override
+ * is applied IN PLACE — the same array and Set objects are refilled — because
+ * every caller spreads `COMPANY_CC` or calls `supportRecipients()` at send
+ * time, so refilling them reaches every email without touching those callers.
+ *
+ * The blocklist only ever GROWS from the screen: the .env/code entries are a
+ * floor, kept on every apply, so nobody can unblock them from the UI.
+ */
+const ENV_SUPPORT_DEFINED = process.env.SUPPORT_TEAM_EMAILS !== undefined;
+const BLOCKED_FLOOR = new Set(BLOCKED_RECIPIENTS);
+
+/** What .env / the code say, before any admin override. */
+export const DEFAULT_RECIPIENTS = Object.freeze({
+  companyCc: Object.freeze([...COMPANY_MAILBOX]),
+  alwaysCc: Object.freeze([...ALWAYS_CC]),
+  supportTeam: Object.freeze([...SUPPORT_TEAM]),
+  blocked: Object.freeze([...BLOCKED_FLOOR]),
+});
+
+/**
+ * Refill the live lists from an override. `null` for a list means "use the
+ * default"; `blocked` is added to the floor.
+ */
+export const applyRecipientOverrides = ({
+  companyCc = null, alwaysCc = null, supportTeam = null, blocked = [],
+} = {}) => {
+  BLOCKED_RECIPIENTS.clear();
+  for (const a of BLOCKED_FLOOR) BLOCKED_RECIPIENTS.add(a);
+  for (const a of blocked || []) {
+    const key = String(a ?? '').trim().toLowerCase();
+    if (key) BLOCKED_RECIPIENTS.add(key);
+  }
+
+  const mailbox = companyCc ?? [...COMPANY_MAILBOX];
+  const always = alwaysCc ?? [...ALWAYS_CC];
+  COMPANY_CC.splice(0, COMPANY_CC.length, ...stripBlocked(dedupe([...mailbox, ...always])));
+
+  // Same fallback as the default: no support list of its own → the company mailbox.
+  const support = supportTeam ?? (ENV_SUPPORT_DEFINED ? [...DEFAULT_RECIPIENTS.supportTeam] : [...mailbox]);
+  SUPPORT_TEAM.splice(0, SUPPORT_TEAM.length, ...stripBlocked(dedupe(support)));
+};
+
 export default {
   COMPANY_CC,
   SUPPORT_TEAM,
@@ -113,4 +159,6 @@ export default {
   BLOCKED_RECIPIENTS,
   isBlockedRecipient,
   stripBlocked,
+  DEFAULT_RECIPIENTS,
+  applyRecipientOverrides,
 };

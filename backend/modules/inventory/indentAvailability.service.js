@@ -41,6 +41,7 @@ import { ratesForSkus } from '../sales/pricing.service.js';
 import { indentAssignmentMode } from './config.service.js';
 import { isPlaceholderPo, PO_DEADLINE_DAYS } from '../../utils/bookingLock.js';
 import { sendEmail } from '../../utils/mailer.js';
+import { isEmailEnabled } from '../../utils/emailConfig.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { COMPANY_CC } from '../../utils/mailRecipients.js';
 import {
@@ -751,7 +752,9 @@ export const announceIndentBooking = async (customer, made) => {
     type: 'order',
   });
 
-  if (customer.email && customer.preferences?.emailNotifications !== false) {
+  // Switched off in Admin → Email Settings counts as skipped, not failed.
+  const autoBookMailOn = await isEmailEnabled('indent.autoBooked');
+  if (customer.email && customer.preferences?.emailNotifications !== false && autoBookMailOn) {
     // AWAITED, and the result believed. This was fire-and-forget with a
     // .catch attached — but sendEmail handles its own errors and resolves
     // false rather than rejecting, so that catch was dead code and `emailed`
@@ -772,7 +775,13 @@ export const announceIndentBooking = async (customer, made) => {
       }),
       // Copied to the staff member who placed the booking (or raised the
       // indent it came from), if the desk did.
-      { cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...(await creatorEmailsForOrder(made.orderNumber))] },
+      {
+        cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...(await creatorEmailsForOrder(made.orderNumber))],
+        emailKey: 'indent.autoBooked',
+        context: {
+          customerName, customerEmail: customer.email, company: customer.company || '', orderId: made.orderNumber,
+        },
+      },
     );
     if (delivered) {
       told.emailed += 1;
@@ -788,9 +797,11 @@ export const announceIndentBooking = async (customer, made) => {
     told.emailSkipped += 1;
     console.warn(
       `[Indent] no email for booking ${made.orderNumber}: `
-      + (customer.email
-        ? 'the customer has email notifications switched off.'
-        : 'no address on the account.'),
+      + (!customer.email
+        ? 'no address on the account.'
+        : !autoBookMailOn
+          ? 'this email is switched off in Email Settings.'
+          : 'the customer has email notifications switched off.'),
     );
   }
 

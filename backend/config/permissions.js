@@ -437,6 +437,17 @@ export const PERMISSIONS = {
   DELETE_CUSTOMER_USERS: 'delete_customer_users',
 
   /**
+   * Admin → Email Settings (Customer Portal). View reads every email's switch,
+   * template, recipients, report schedules and the change history; Manage
+   * changes them, resets templates and sends test emails. No built-in role
+   * holds either - Super Admin has them through the wildcard, everyone else
+   * only when ticked in Roles & Permissions. SMTP credentials are never part
+   * of this: they stay in .env.
+   */
+  VIEW_EMAIL_SETTINGS: 'view_email_settings',
+  MANAGE_EMAIL_SETTINGS: 'manage_email_settings',
+
+  /**
    * Choose which tier price a booking is quoted at.
    *
    * `PUT /sales/bookings/:id/pricing` was behind VIEW_PRICING, so the box that

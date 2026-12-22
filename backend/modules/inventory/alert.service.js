@@ -10,6 +10,7 @@ import { recordAudit } from '../../utils/auditLog.js';
 import { isDuplicateKeyError } from '../../utils/mongoSession.js';
 import { emitEvent, EVENTS } from '../../utils/eventBus.js';
 import { sendEmail } from '../../utils/mailer.js';
+import { isEmailEnabled } from '../../utils/emailConfig.js';
 
 /**
  * Alert Engine (IMS Module M8).
@@ -282,6 +283,10 @@ const alertEmailBody = (alert, rule) => {
  */
 const mailAlert = async (alert, rule, recipients, now) => {
   if (!rule.emailEnabled) return { status: 'skipped', reason: 'channel not enabled' };
+  // Admin → Email Settings can switch every alert email off at once.
+  if (!(await isEmailEnabled('alert.inventory'))) {
+    return { status: 'skipped', reason: 'switched off in Email Settings' };
+  }
 
   const addresses = [...new Set(
     recipients.map((u) => (u.email || '').trim()).filter(Boolean).map((a) => a.toLowerCase()),
@@ -301,7 +306,11 @@ const mailAlert = async (alert, rule, recipients, now) => {
   const [to, ...cc] = addresses;
 
   try {
-    const sent = await sendEmail(to, subject, alertEmailBody(alert, rule), { cc });
+    const sent = await sendEmail(to, subject, alertEmailBody(alert, rule), {
+      cc,
+      emailKey: 'alert.inventory',
+      context: { alertTitle: alert.title, severity: alert.severity, alertId: alert.alertId },
+    });
     return sent
       ? { status: 'sent', recipients: addresses.length, at: now }
       : { status: 'failed', reason: 'mailer declined to send', recipients: addresses.length };

@@ -29,6 +29,7 @@ const UserManagement = lazy(lazyPage("UserManagement"));
 // the content the inventory slide-over shows. The page re-checks the
 // permission itself, and every underlying API is guarded server-side.
 const ProductDetailsAdmin = lazy(lazyPage("ProductDetailsAdmin"));
+const EmailSettings = lazy(lazyPage("EmailSettings"));
 const AuthLayout = lazy(lazyPage("AuthLayout"));
 const Login = lazy(lazyPage("Login"));
 const Inventory = lazy(lazyPage("Inventory"));
@@ -160,6 +161,12 @@ export const router = createBrowserRouter([
           {
             path: "admin/product-details",
             element: <ModuleRoute module="inventory" submodule="product_content"><ProductDetailsAdmin /></ModuleRoute>,
+          },
+          {
+            // Admin → Email Settings. View opens it; every save is re-checked
+            // server-side against administration.email_settings.edit.
+            path: "admin/email-settings",
+            element: <ModuleRoute module="administration" submodule="email_settings"><EmailSettings /></ModuleRoute>,
           },
           {
             path: "inventory",

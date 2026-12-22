@@ -21,10 +21,8 @@ import { subscribeAlerts } from './modules/inventory/alert.subscriber.js';
 import { sweepOverdueShipments } from './modules/inventory/upcomingAlert.service.js';
 import { onEvent, EVENTS } from './utils/eventBus.js';
 import { sweepUploads } from './middlewares/importUpload.js';
-import { runWeeklyInventoryReport } from './modules/inventory/inventoryReport.job.js';
-import { readInventoryReportConfig, describeInventoryReportConfig } from './config/inventoryReport.js';
-import { runWeeklyHistoryReport } from './modules/orders/historyReport.job.js';
-import { readHistoryReportConfig, describeHistoryReportConfig } from './config/historyReport.js';
+import { scheduleEmailReports } from './modules/email/reportScheduler.js';
+import { refreshEmailConfig } from './utils/emailConfig.js';
 import cron from 'node-cron';
 
 import { startOutboxDrain } from './modules/inventory/outboxDrain.js';
@@ -360,44 +358,20 @@ const startServer = async () => {
    * The job NEVER throws at this callback — see the note at the top of
    * inventoryReport.job.js. An unhandled rejection here would take the portal
    * down over a spreadsheet.
-   */
-  const reportConfig = readInventoryReportConfig();
-  describeInventoryReportConfig(reportConfig);
-  if (reportConfig.usable) {
-    cron.schedule(
-      reportConfig.schedule,
-      () => {
-        console.log('[Cron] Running the weekly inventory health report...');
-        runWeeklyInventoryReport({ trigger: 'schedule' });
-      },
-      { timezone: reportConfig.timezone },
-    );
-  }
-
-  /**
-   * Weekly Booking & Indent History report.
    *
-   * A second, independent schedule rather than a passenger on the inventory
-   * one: different audience question, different window, and a configuration an
-   * operator can move without touching the other. Each job claims its own
+   * Weekly Booking & Indent History report: a second, independent schedule —
+   * different audience question, different window. Each job claims its own
    * period in ReportRun, so neither can send twice and neither can block the
    * other.
    *
-   * Like the inventory report, this callback never throws — see the note at the
-   * top of historyReport.job.js.
+   * Both are registered by modules/email/reportScheduler.js, which lays the
+   * Admin → Email Settings report values over .env and re-registers them when
+   * an admin saves, so a schedule change needs no restart. With nothing saved
+   * there, both run exactly as .env says.
    */
-  const historyConfig = readHistoryReportConfig();
-  describeHistoryReportConfig(historyConfig);
-  if (historyConfig.usable) {
-    cron.schedule(
-      historyConfig.schedule,
-      () => {
-        console.log('[Cron] Running the weekly booking & indent history report...');
-        runWeeklyHistoryReport({ trigger: 'schedule' });
-      },
-      { timezone: historyConfig.timezone },
-    );
-  }
+  // Email Settings first, so the recipient overrides apply from the first mail.
+  await refreshEmailConfig();
+  await scheduleEmailReports();
   
   server.listen(PORT, () => {
     // Named at boot because it decides which modules this process will serve.

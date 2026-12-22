@@ -20,6 +20,7 @@
  */
 
 import { sendEmail } from './mailer.js';
+import { isEmailEnabled } from './emailConfig.js';
 import { bookingCc } from './bookingRecipients.js';
 import { esc, customerBlock } from './indentMail.js';
 import { termsFor } from './transactionTerms.js';
@@ -204,12 +205,29 @@ export const sendPartialDispatchMail = async ({ rows = [], ...facts }) => {
     };
   }
 
+  if (!(await isEmailEnabled('dispatch.partial'))) {
+    return {
+      state: 'skipped', recipient: customer.email, subject: mail.subject,
+      reason: 'This email is switched off in Email Settings.',
+    };
+  }
+
   const cc = bookingCc(customer, rows);
 
   // sendEmail already swallows SMTP errors and returns false; the catch is for
   // whatever it cannot. Either way the caller gets a verdict, never an exception.
   let error = null;
-  const ok = await sendEmail(customer.email, mail.subject, mail.body, { cc }).catch((e) => {
+  const ok = await sendEmail(customer.email, mail.subject, mail.body, {
+    cc,
+    emailKey: 'dispatch.partial',
+    context: {
+      customerName: customer?.user || customer?.name || customer?.company || 'Customer',
+      customerEmail: customer.email,
+      company: customer?.company || '',
+      orderId: facts.orderId,
+      poNumber: facts.poNumber || '',
+    },
+  }).catch((e) => {
     error = e?.message || String(e);
     return false;
   });
