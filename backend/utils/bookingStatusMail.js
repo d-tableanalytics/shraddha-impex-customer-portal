@@ -151,7 +151,7 @@ export const buildStatusMail = ({
        ${movedFrom ? `from <strong>${esc(movedFrom)}</strong> ` : ''}to
        <strong>${esc(stage.label)}</strong>.</p>
 
-    ${statusBox({ status, changedAt, terms })}
+    <!--email-details-->${statusBox({ status, changedAt, terms })}
 
     <p style="margin: 16px 0; padding: 12px 16px; background: #f6faf7; border-left: 4px solid #1a7f37; font-size: 14px;">
       ${esc(copy.description)}
@@ -160,7 +160,7 @@ export const buildStatusMail = ({
 
     ${lifecycleStrip(status, terms)}
     ${customerBlock(customer)}
-    ${journeyHtml || linesTable(lines)}
+    ${journeyHtml || linesTable(lines)}<!--/email-details-->
 
     <p style="font-size: 13px; color: #666;">
       You can follow this ${esc(terms.nounLower)}'s full timeline at any time from

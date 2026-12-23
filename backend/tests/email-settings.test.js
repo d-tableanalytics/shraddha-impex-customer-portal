@@ -205,6 +205,83 @@ describe('templates', () => {
   });
 });
 
+describe('simple message (plain text)', () => {
+  const MARKED = '<p>Hi A,</p><p>Your booking is confirmed.</p>'
+    + '<!--email-details--><table>lines</table><!--/email-details--><p>Thank you.</p>';
+
+  test('an unedited email has its details markers removed and is otherwise unchanged', async () => {
+    await sendEmail('c@example.com', 'S', MARKED, { emailKey: 'booking.confirmed' });
+    assert.equal(
+      sent[0].html,
+      ORIGINAL_SHELL('<p>Hi A,</p><p>Your booking is confirmed.</p><table>lines</table><p>Thank you.</p>'),
+    );
+  });
+
+  test('the admin\'s message replaces the wording; [Details] keeps the system tables', async () => {
+    const res = await call(ctl.updateTemplate, {
+      params: { key: 'booking.confirmed' },
+      body: { bodyText: 'Dear {{customerName}},\n\nYour order is **ready**.\nSee below:\n\n{{details}}\n\nRegards' },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.match(res.payload.data.bodyText, /Your order is \*\*ready\*\*/);
+
+    await sendEmail('c@example.com', 'S', MARKED, {
+      emailKey: 'booking.confirmed', context: { customerName: 'A & <B>' },
+    });
+    const html = sent[0].html;
+    assert.match(html, /<p>Dear A &amp; &lt;B&gt;,<\/p>/);
+    assert.match(html, /<p>Your order is <strong>ready<\/strong>\.<br>See below:<\/p>/);
+    assert.match(html, /<table>lines<\/table>/);
+    assert.match(html, /<p>Regards<\/p>/);
+    assert.doesNotMatch(html, /Your booking is confirmed|email-details/);
+  });
+
+  test('typed HTML is shown as text, never run', async () => {
+    await call(ctl.updateTemplate, {
+      params: { key: 'booking.confirmed' }, body: { bodyText: '<script>alert(1)</script> hi\n\n{{details}}' },
+    });
+    await sendEmail('c@example.com', 'S', MARKED, { emailKey: 'booking.confirmed' });
+    assert.match(sent[0].html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; hi/);
+    assert.doesNotMatch(sent[0].html, /<script>/);
+  });
+
+  test('saving the standard message unchanged stores nothing; a message replaces an older HTML body', async () => {
+    const detail = await call(ctl.getTemplate, { params: { key: 'po.raised' } });
+    const standard = detail.payload.data.defaults.bodyText;
+    assert.match(standard, /\{\{details\}\}/);
+    assert.equal(detail.payload.data.labels.orderId, 'Booking ID');
+
+    const same = await call(ctl.updateTemplate, { params: { key: 'po.raised' }, body: { bodyText: standard } });
+    assert.equal(same.payload.data.bodyText, null);
+
+    await call(ctl.updateTemplate, { params: { key: 'po.raised' }, body: { bodyHtml: '<p>old</p>{{content}}' } });
+    const res = await call(ctl.updateTemplate, { params: { key: 'po.raised' }, body: { bodyText: 'New\n\n{{details}}' } });
+    assert.equal(res.payload.data.bodyText, 'New\n\n{{details}}');
+    assert.equal(res.payload.data.bodyHtml, null);
+
+    const reset = await call(ctl.resetTemplate, { params: { key: 'po.raised' } });
+    assert.equal(reset.payload.data.bodyText, null);
+  });
+
+  test('the sign-in message must keep the code', async () => {
+    const res = await call(ctl.updateTemplate, { params: { key: 'auth.otp' }, body: { bodyText: 'Hello {{name}}' } });
+    assert.equal(res.statusCode, 400);
+    assert.match(res.payload.message, /sign-in code/);
+    const ok = await call(ctl.updateTemplate, { params: { key: 'auth.otp' }, body: { bodyText: 'Your code: **{{code}}**' } });
+    assert.equal(ok.statusCode, 200);
+  });
+
+  test('preview renders the message with the sample details', async () => {
+    const res = await call(ctl.previewTemplate, {
+      params: { key: 'booking.confirmed' }, body: { bodyText: 'Hello {{customerName}}\n\n{{details}}' },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.match(res.payload.data.html, /<p>Hello Sample Customer<\/p>/);
+    assert.match(res.payload.data.html, /BO-2026-000123/);
+    assert.doesNotMatch(res.payload.data.html, /Hi Sample Customer/);
+  });
+});
+
 describe('recipients', () => {
   test('company Cc can be dropped from one email and extra Cc added; the blocklist still applies', async () => {
     const companyAddress = COMPANY_CC[0];

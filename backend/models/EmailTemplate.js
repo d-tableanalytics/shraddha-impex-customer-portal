@@ -5,7 +5,7 @@ import mongoose from 'mongoose';
  * ONE email (keys in utils/emailCatalog.js).
  *
  * No document for a key means the email is on and goes out exactly as the code
- * builds it. `subject` / `bodyHtml` null means "the system's own". Only what an
+ * builds it. `subject` / `bodyText` / `bodyHtml` null means "the system's own". Only what an
  * admin actually changed is stored, so a later code change to an email's
  * wording still reaches every email nobody customised.
  */
@@ -16,6 +16,10 @@ const emailTemplateSchema = new mongoose.Schema(
     enabled: { type: Boolean, default: true },
     subject: { type: String, default: null },
     bodyHtml: { type: String, default: null },
+    // The admin's message as PLAIN TEXT (Email Settings' simple editor):
+    // paragraphs, **bold** and {{placeholders}}, with {{details}} for the
+    // tables the system builds. Takes precedence over bodyHtml.
+    bodyText: { type: String, default: null },
     recipients: {
       // false drops the company Cc addresses (company mailbox + always-Cc) from this email.
       includeCompanyCc: { type: Boolean, default: true },

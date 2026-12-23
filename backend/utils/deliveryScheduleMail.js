@@ -192,7 +192,9 @@ export function buildDeliveryScheduleMail({ customer, indentLines = [], bookingL
   const html = [
     `<p>Dear ${esc(customer?.name || customer?.company || 'Customer')},</p>`,
     `<p>Please find below the updated delivery schedule for your item${total === 1 ? '' : 's'}:</p>`,
+    '<!--email-details-->',
     ...sections,
+    '<!--/email-details-->',
     '<p style="margin-top:16px;">We will be in touch as each item becomes ready to move.</p>',
     '<p>Thank you.</p>',
   ]

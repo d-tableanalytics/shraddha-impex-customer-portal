@@ -5,6 +5,7 @@ import EmailTemplate from '../models/EmailTemplate.js';
 import { currentPortal } from '../config/portal.js';
 import { getCatalogEntry } from './emailCatalog.js';
 import { applyRecipientOverrides } from './mailRecipients.js';
+import { extractDetails, renderPlainText, stripDetailMarkers } from './emailDetails.js';
 
 /**
  * Admin → Email Settings at send time.
@@ -21,6 +22,8 @@ import { applyRecipientOverrides } from './mailRecipients.js';
  */
 
 const CACHE_MS = 30 * 1000;
+
+export { renderPlainText, stripDetailMarkers, extractDetails };
 
 export const DEFAULT_SHELL = Object.freeze({
   headerTitle: 'Shraddha Impex Portal Notification',
@@ -125,7 +128,7 @@ export const renderTemplate = (text, context = {}, { html = false } = {}) =>
     const value = context[name];
     if (value === undefined || value === null) return '';
     if (!html) return String(value).replace(/[\r\n]+/g, ' ');
-    if (name === 'content') return String(value);
+    if (name === 'content' || name === 'details') return String(value);
     return escapeHtml(value);
   });
 
@@ -166,11 +169,19 @@ export const resolveEmail = async ({ key, subject, html, context = {} }) => {
     else if (template?.enabled === false) skip = 'this email is switched off in Email Settings';
   }
 
-  const ctx = { ...context, defaultSubject: subject, content: html };
+  // The built body without its details markers is exactly what was always
+  // sent. `details` is the marked part alone (the tables); a body with no
+  // markers offers the whole thing.
+  const standard = stripDetailMarkers(html);
+  const details = extractDetails(html) ?? standard;
+  const ctx = { ...context, defaultSubject: subject, content: standard, details };
+  let body = standard;
+  if (template?.bodyText) body = renderPlainText(template.bodyText, ctx);
+  else if (template?.bodyHtml) body = renderTemplate(template.bodyHtml, ctx, { html: true });
   return {
     skip,
     subject: template?.subject ? renderTemplate(template.subject, ctx) : subject,
-    html: template?.bodyHtml ? renderTemplate(template.bodyHtml, ctx, { html: true }) : html,
+    html: body,
     includeCompanyCc: template?.recipients?.includeCompanyCc !== false,
     extraCc: template?.recipients?.extraCc || [],
     shell: shellFor(settings),
@@ -250,6 +261,7 @@ export default {
   isEmailEnabled,
   isAlwaysOn,
   renderTemplate,
+  renderPlainText,
   placeholdersIn,
   sanitizeEmailHtml,
   resolveEmail,

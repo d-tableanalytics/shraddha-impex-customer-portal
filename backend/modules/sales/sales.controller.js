@@ -328,7 +328,7 @@ const buildPoRaisedEmail = ({
        <strong>PO No. ${esc(poNumber)}</strong> has been raised against it, and
        all further updates will refer to this purchase order.</p>
 
-    <div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
+    <!--email-details--><div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
       <div style="font-size: 11px; color: #5a7ca8; text-transform: uppercase; letter-spacing: 0.5px;">Purchase Order No.</div>
       <div style="font-size: 22px; font-weight: bold; color: #1a5b9e; font-family: monospace;">${esc(poNumber)}</div>
       <div style="margin-top: 10px; font-size: 11px; color: #5a7ca8; letter-spacing: 0.3px;">
@@ -373,7 +373,7 @@ const buildPoRaisedEmail = ({
            The same schedule is attached as ${attachmentNames.map((n) => esc(n)).join(' and ')},
            so you can file it or share it with your team.
          </p>`
-      : ''}
+      : ''}<!--/email-details-->
 
     <p>Thank you for your business.</p>
   `;
@@ -394,12 +394,12 @@ const buildQuantityAmendedEmail = ({ customerName, orderId, editorName, journeyH
        <strong style="font-family: monospace;">${esc(orderId)}</strong>
        have been updated by our team${editorName ? ` (${esc(editorName)})` : ''}.</p>
 
-    <div style="margin: 18px 0; padding: 12px 16px; background: #fff8ec; border: 1px solid #f2d9a8; border-radius: 4px; font-size: 13px; color: #7a5b1e;">
+    <!--email-details--><div style="margin: 18px 0; padding: 12px 16px; background: #fff8ec; border: 1px solid #f2d9a8; border-radius: 4px; font-size: 13px; color: #7a5b1e;">
       The <strong>Change</strong> column in the table below shows exactly what was
       adjusted and by how much. Everything else on your booking is unchanged.
     </div>
 
-    ${journeyHtml}
+    ${journeyHtml}<!--/email-details-->
 
     <p style="font-size: 13px; color: #666;">
       No purchase order has been raised yet — you will receive a separate mail

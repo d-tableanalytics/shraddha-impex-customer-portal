@@ -418,7 +418,7 @@ export const buildInventoryHealthEmail = (report, attachments = []) => {
          No products are out of stock, critical or low. All ${nf(s.total)} products are within their target levels.
        </p>`;
 
-  return `
+  return `<!--email-details-->
     <h3 style="margin:0 0 4px;color:#1a5b9e;">Weekly Inventory Health Report — ${report.occurrence.label}</h3>
     <p style="margin:0 0 14px;font-size:12px;color:#64748b;">
       Week beginning ${fmtDate(report.occurrence.weekStart)} ·
@@ -441,7 +441,7 @@ export const buildInventoryHealthEmail = (report, attachments = []) => {
         ? `Attached: ${attachments.map((a) => a.fileName).join(', ')}.`
         : 'No attachment could be generated for this run.'}
     </p>
-    <p style="margin:0;font-size:11px;color:#94a3b8;">${thresholdLine(report)}</p>
+    <p style="margin:0;font-size:11px;color:#94a3b8;">${thresholdLine(report)}</p><!--/email-details-->
   `;
 };
 

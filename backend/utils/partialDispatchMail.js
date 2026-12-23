@@ -163,7 +163,7 @@ export const buildPartialDispatchMail = ({
     <p>${done ? 'The final part' : 'Part'} of your ${esc(terms.nounLower)} has been dispatched:
        <strong>Partial Dispatch ${esc(number)}</strong>, ${units} unit(s).</p>
 
-    ${headlineBox({ terms, orderId, number, reference, dispatchedAt })}
+    <!--email-details-->${headlineBox({ terms, orderId, number, reference, dispatchedAt })}
     ${customerBlock(customer)}
 
     <h4 style="margin: 22px 0 6px; font-size: 12px; color: #5a7ca8; text-transform: uppercase; letter-spacing: 0.5px;">
@@ -171,7 +171,7 @@ export const buildPartialDispatchMail = ({
     </h4>
     ${itemsTable(items, units)}
 
-    ${fulfilmentBox({ fulfilment, terms })}
+    ${fulfilmentBox({ fulfilment, terms })}<!--/email-details-->
 
     <p style="font-size: 13px; color: #666;">
       You can follow this ${esc(terms.nounLower)}'s full timeline at any time from

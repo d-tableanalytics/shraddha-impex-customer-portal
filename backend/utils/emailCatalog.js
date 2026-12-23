@@ -9,10 +9,16 @@
  *
  * Template placeholders
  * ---------------------
- *   {{content}}         the full body the system built (tables, totals, links).
- *                       The default body template is just `{{content}}`.
+ *   {{details}}         the part of the body the system builds from the record
+ *                       itself: reference box, customer block, tables. Marked
+ *                       in each builder (utils/emailDetails.js).
+ *   {{content}}         the full body the system built (older HTML templates).
  *   {{defaultSubject}}  the subject the system built.
  *   anything in `placeholders` below, filled from the send's `context`.
+ *
+ * `defaultText` is the email's standard wording in plain words, as the simple
+ * editor in Email Settings shows it. It is only a starting point for an edit:
+ * an email nobody edited still goes out exactly as its module builds it.
  *
  * `locked` emails cannot be switched off: the sign-in code is how a user gets
  * into the portal, and turning it off would lock people out.
@@ -38,10 +44,10 @@ const CUSTOMER = ['customerName', 'customerEmail', 'company'];
 const sampleBody = (title, rows = []) => `
   <p>Hi Sample Customer,</p>
   <p>${title}</p>
-  ${rows.length ? `<table style="border-collapse:collapse;margin:12px 0;">${rows.map(([k, v]) => `
+  <!--email-details-->${rows.length ? `<table style="border-collapse:collapse;margin:12px 0;">${rows.map(([k, v]) => `
     <tr><td style="padding:4px 12px;color:#777;">${k}</td><td style="padding:4px 12px;font-weight:bold;">${v}</td></tr>`).join('')}
   </table>` : ''}
-  <p style="color:#64748b;font-size:12px;">(Sample — the real email shows the booking's own lines and tables here.)</p>`;
+  <p style="color:#64748b;font-size:12px;">(Sample — the real email shows the booking's own lines and tables here.)</p><!--/email-details-->`;
 
 const SAMPLE_CTX = {
   customerName: 'Sample Customer',
@@ -383,7 +389,9 @@ export const EMAIL_CATALOG = [
     placeholders: ['name', 'code', 'minutes'],
     sample: {
       subject: 'Your sign-in code',
-      body: '<p>Hi Sample User,</p><p>Your sign-in code is <strong style="font-size:20px;letter-spacing:3px;">123456</strong>. It expires in 10 minutes.</p>',
+      body: '<p>Hi Sample User,</p><p>Use this code to sign in to the Shraddha Impex Portal:</p>'
+        + '<!--email-details--><p style="margin:0 0 16px; font-size:30px; font-weight:bold; letter-spacing:8px; color:#1a5b9e;">123456</p><!--/email-details-->'
+        + '<p>The code expires in 10 minutes and can be used once.</p>',
       context: { name: 'Sample User', code: '123456', minutes: 10 },
     },
   },
@@ -451,6 +459,203 @@ export const EMAIL_CATALOG = [
   },
 ];
 
+/** Friendly names for the fields, shown in the editor as [Customer name] etc. */
+export const PLACEHOLDER_LABELS = {
+  details: 'Details',
+  defaultSubject: 'Standard subject',
+  content: 'Full standard email',
+  customerName: 'Customer name',
+  customerEmail: 'Customer email',
+  company: 'Company',
+  orderId: 'Booking ID',
+  poNumber: 'PO number',
+  indentId: 'Indent number',
+  totalConfirmed: 'Units confirmed',
+  totalPending: 'Units on indent',
+  editorName: 'Updated by',
+  status: 'New status',
+  previousStatus: 'Previous status',
+  reason: 'Reason',
+  units: 'Units',
+  reference: 'Reference',
+  skuCode: 'SKU',
+  quantity: 'Quantity',
+  recipientName: 'Recipient name',
+  itemCount: 'Number of items',
+  name: 'Name',
+  code: 'Sign-in code',
+  minutes: 'Minutes valid',
+  alertTitle: 'Alert title',
+  severity: 'Severity',
+  alertId: 'Alert ID',
+  periodLabel: 'Period',
+  reportName: 'Report name',
+};
+
+const STATUS_TEXT = `Hi {{customerName}},
+
+There is an update on your order **{{orderId}}**. It has moved to **{{status}}**.
+
+{{details}}
+
+You can follow its full timeline at any time in the portal.
+
+Thank you for your business.`;
+
+/**
+ * Each email's standard wording in plain words. `{{details}}` is the reference
+ * box and tables the system fills in. Kept close to what the module sends.
+ */
+const DEFAULT_TEXT = {
+  'booking.confirmed': `Hi {{customerName}},
+
+Your booking is **confirmed**.
+
+{{details}}
+
+Thank you for your business.`,
+  'booking.quantityUpdated': `Hi {{customerName}},
+
+The quantities on your booking **{{orderId}}** have been updated by our team.
+
+{{details}}
+
+No purchase order has been raised yet — you will receive a separate mail when it is. If any of this looks wrong, reply to your usual contact and we will put it right before the PO goes out.`,
+  'booking.status.received': STATUS_TEXT,
+  'booking.status.readyForDispatch': STATUS_TEXT,
+  'booking.status.dispatched': STATUS_TEXT,
+  'booking.status.delivered': STATUS_TEXT,
+  'booking.cancelled': `Hi {{customerName}},
+
+Your booking **{{orderId}}** has been **cancelled**.
+
+{{details}}
+
+Thank you.`,
+  'booking.expired': `Hi {{customerName}},
+
+Your booking **{{orderId}}** has **expired**.
+
+{{details}}
+
+Thank you.`,
+  'po.raised': `Hi {{customerName}},
+
+Your booking has been processed and converted into a Purchase Order. **PO No. {{poNumber}}** has been raised against it, and all further updates will refer to this purchase order.
+
+{{details}}
+
+Thank you for your business.`,
+  'dispatch.partial': `Hi {{customerName}},
+
+Part of your order has been dispatched.
+
+{{details}}
+
+You can follow its full timeline at any time in the portal.
+
+Thank you for your business.`,
+  'schedule.updated': `Dear {{customerName}},
+
+Please find below the updated delivery schedule for your items:
+
+{{details}}
+
+We will be in touch as each item becomes ready to move.
+
+Thank you.`,
+  'indent.raised': `Hi {{customerName}},
+
+Your indent has been **raised successfully**. The {{units}} unit(s) below are not in stock today, so they have been recorded as an indent and will be fulfilled as soon as fresh stock is received.
+
+{{details}}
+
+We will email you the moment material is inwarded against this indent, and the booking will be raised for you automatically — no action is needed from your side.
+
+Thank you for your business.`,
+  'indent.materialInward': `Hi {{customerName}},
+
+**Material has been inwarded** against items you have on indent. The received quantity does not yet cover the full indented quantity, so the indent stays open and the balance is still on order.
+
+{{details}}
+
+As soon as the available quantity covers an indented line in full, the booking is raised for you automatically and we will email you the booking reference.
+
+Thank you for your patience.`,
+  'indent.autoBooked': `Hi {{customerName}},
+
+Stock has arrived for items you were waiting on, so we have reserved the stock against booking **{{orderId}}**. No action was needed from your side.
+
+{{details}}
+
+Thank you for your business.`,
+  'indent.backInStock': `Hi {{customerName}},
+
+Good news! An item that was previously **out of stock** in your booking is now available again:
+
+{{details}}
+
+It has been moved back to your **selection list**. Please log in to your dashboard and **confirm this booking** to secure the stock. Note this selection will expire in 7 days if not confirmed.
+
+Thank you.`,
+  'selection.reminder': `Hi {{recipientName}},
+
+{{details}}
+
+Please confirm soon — un-confirmed bookings are automatically cancelled after 7 days.`,
+  'selection.finalReminder': `Hi {{recipientName}},
+
+{{details}}
+
+They are still in your selection list and will be **automatically cancelled** if not confirmed. Please confirm before then to place your booking.`,
+  'selection.expired': `Hi {{recipientName}},
+
+{{details}}
+
+You can re-add anything you still need to a new booking at any time.`,
+  'booking.confirmed.support': `**A booking has been confirmed.**
+
+{{customerName}} confirmed a booking: {{totalConfirmed}} unit(s) fulfilled from stock, {{totalPending}} on indent.
+
+{{details}}`,
+  'indent.raised.support': `**A new indent has been raised and needs to be actioned.**
+
+{{customerName}} requested {{units}} unit(s) that could not be fulfilled from available stock. No booking exists for this request.
+
+{{details}}
+
+Please arrange procurement or set an expected availability date from **Indent History**.`,
+  'indent.materialInward.support': `**Material inwarded against an open indent.**
+
+{{customerName}} has indent lines on SKUs that were just inwarded. The receipt does not cover the indented quantity in full, so the lines remain open and no booking has been raised.
+
+{{details}}
+
+Please confirm whether the balance is on order, and update the expected availability date from **Indent History**.`,
+  'indent.autoBooked.support': `**A booking has been raised automatically from an indent.**
+
+Stock was inwarded for indented lines belonging to {{customerName}}, so booking **{{orderId}}** was created and the stock reserved against it.
+
+{{details}}`,
+  'auth.otp': `Hello {{name}},
+
+Use this code to sign in to the Shraddha Impex Portal:
+
+{{details}}
+
+The code expires in {{minutes}} minutes and can be used once.
+
+If you did not try to sign in, you can ignore this email — nobody can use the code without it. Your password has not changed.`,
+  'alert.inventory': '{{details}}',
+  'report.inventoryWeekly': '{{details}}',
+  'report.historyWeekly': '{{details}}',
+  'report.failure': `The {{reportName}} for **{{periodLabel}}** could not be delivered.
+
+{{details}}`,
+};
+
+for (const entry of EMAIL_CATALOG) entry.defaultText = DEFAULT_TEXT[entry.key] || '{{details}}';
+
 const BY_KEY = new Map(EMAIL_CATALOG.map((e) => [e.key, e]));
 
 export const getCatalogEntry = (key) => BY_KEY.get(key) || null;
@@ -464,4 +669,4 @@ export const STATUS_EMAIL_KEYS = {
   Delivered: 'booking.status.delivered',
 };
 
-export default { EMAIL_CATALOG, EMAIL_GROUPS, getCatalogEntry, isKnownEmailKey, STATUS_EMAIL_KEYS };
+export default { EMAIL_CATALOG, EMAIL_GROUPS, PLACEHOLDER_LABELS, getCatalogEntry, isKnownEmailKey, STATUS_EMAIL_KEYS };

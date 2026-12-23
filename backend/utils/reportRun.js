@@ -152,10 +152,10 @@ export const alertReportFailure = async ({
       alertTo,
       subject,
       `<p>The ${reportName} for <strong>${periodLabel}</strong> could not be delivered.</p>
-       <p>The run is recorded as <strong>Failed</strong> and can be retried without waiting for next week:</p>
+       <!--email-details--><p>The run is recorded as <strong>Failed</strong> and can be retried without waiting for next week:</p>
        <pre style="background:#f1f5f9;padding:10px;border-radius:4px;font-size:12px;">${retryCommand}</pre>
        <p style="font-size:12px;color:#64748b;">What went wrong:</p>
-       <ul style="font-size:12px;color:#334155;">${errors.map((e) => `<li>${e}</li>`).join('')}</ul>`,
+       <ul style="font-size:12px;color:#334155;">${errors.map((e) => `<li>${e}</li>`).join('')}</ul><!--/email-details-->`,
       { emailKey: 'report.failure', context: { reportName, periodLabel } },
     );
   } catch (error) {

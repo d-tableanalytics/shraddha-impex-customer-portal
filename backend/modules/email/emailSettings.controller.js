@@ -8,8 +8,9 @@ import { recordAudit } from '../../utils/auditLog.js';
 import { sendEmail } from '../../utils/mailer.js';
 import { DEFAULT_RECIPIENTS } from '../../utils/mailRecipients.js';
 import {
-  EMAIL_CATALOG, EMAIL_GROUPS, getCatalogEntry,
+  EMAIL_CATALOG, EMAIL_GROUPS, getCatalogEntry, PLACEHOLDER_LABELS,
 } from '../../utils/emailCatalog.js';
+import { extractDetails, renderPlainText, stripDetailMarkers } from '../../utils/emailDetails.js';
 import {
   refreshEmailConfig, renderTemplate, placeholdersIn, sanitizeEmailHtml, shellFor, wrapInShell,
   fromLine, DEFAULT_SHELL, isAlwaysOn, reportEnvOverrides,
@@ -36,6 +37,7 @@ const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const HEX_RE = /^#[0-9a-fA-F]{3,8}$/;
 const MAX_SUBJECT = 300;
 const MAX_BODY = 100 * 1024;
+const MAX_TEXT = 20 * 1024;
 const REPORT_FORMATS = ['xlsx', 'pdf', 'both'];
 
 const bad = (res, message, extra = {}) => res.status(400).json({ success: false, message, ...extra });
@@ -145,7 +147,7 @@ const describeEmail = (entry, tpl) => ({
   controlledBy: entry.controlledBy || null,
   placeholders: entry.placeholders,
   enabled: isAlwaysOn(entry.key) ? true : tpl?.enabled !== false,
-  customized: Boolean(tpl?.subject || tpl?.bodyHtml),
+  customized: Boolean(tpl?.subject || tpl?.bodyText || tpl?.bodyHtml),
   includeCompanyCc: tpl?.recipients?.includeCompanyCc !== false,
   extraCc: tpl?.recipients?.extraCc || [],
   version: tpl?.version ?? 0,
@@ -397,10 +399,20 @@ const findEntry = (req, res) => {
   return entry;
 };
 
-const ALWAYS_ALLOWED = ['content', 'defaultSubject'];
+const FIELD_NAMES = {
+  enabled: 'on/off', subject: 'subject', bodyText: 'message', bodyHtml: 'HTML body', recipients: 'recipients',
+};
 
-/** Validate a subject/body draft for one email. Returns { subject, bodyHtml, errors }. */
-const validateDraft = (entry, { subject, bodyHtml }, errors) => {
+const ALWAYS_ALLOWED = ['content', 'defaultSubject', 'details'];
+
+/** Same text, ignoring how lines and spaces were typed. */
+const sameText = (a, b) => String(a ?? '').replace(/\s+/g, ' ').trim() === String(b ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Validate a subject/body draft for one email.
+ * Returns only the fields it was given: { subject?, bodyText?, bodyHtml? }.
+ */
+const validateDraft = (entry, { subject, bodyText, bodyHtml }, errors) => {
   const allowed = new Set([...entry.placeholders, ...ALWAYS_ALLOWED]);
   const out = {};
 
@@ -408,9 +420,23 @@ const validateDraft = (entry, { subject, bodyHtml }, errors) => {
     const v = subject === null ? null : String(subject).trim();
     if (v && v.length > MAX_SUBJECT) errors.push(`Subject must be ${MAX_SUBJECT} characters or fewer.`);
     if (v && /[\r\n]/.test(v)) errors.push('Subject must be a single line.');
-    const unknown = placeholdersIn(v).filter((p) => !allowed.has(p) || p === 'content');
-    if (unknown.length) errors.push(`Subject uses placeholders this email does not have: ${unknown.map((p) => `{{${p}}}`).join(', ')}.`);
+    const unknown = placeholdersIn(v).filter((p) => !allowed.has(p) || p === 'content' || p === 'details');
+    if (unknown.length) errors.push(`Subject uses fields this email does not have: ${unknown.map((p) => `{{${p}}}`).join(', ')}.`);
     out.subject = v || null;
+  }
+
+  if (bodyText !== undefined) {
+    let v = bodyText === null ? null : String(bodyText).replace(/\r\n?/g, '\n').trim();
+    if (v && v.length > MAX_TEXT) errors.push('The message is too long (20,000 characters maximum).');
+    const unknown = placeholdersIn(v).filter((p) => !allowed.has(p));
+    if (unknown.length) errors.push(`The message uses fields this email does not have: ${unknown.map((p) => `{{${p}}}`).join(', ')}.`);
+    // The sign-in code must stay in the sign-in email, or nobody can sign in.
+    if (entry.key === 'auth.otp' && v && !/\{\{\s*(code|details|content)\s*\}\}/.test(v)) {
+      errors.push('The sign-in email must include the sign-in code ([Details] or [Sign-in code]), or users will not receive their code.');
+    }
+    // The standard message, unchanged, IS the default: store nothing.
+    if (v && sameText(v, entry.defaultText)) v = null;
+    out.bodyText = v || null;
   }
 
   if (bodyHtml !== undefined) {
@@ -431,11 +457,19 @@ const validateDraft = (entry, { subject, bodyHtml }, errors) => {
 const templateDetail = (entry, tpl) => ({
   ...describeEmail(entry, tpl),
   subject: tpl?.subject ?? null,
+  bodyText: tpl?.bodyText ?? null,
   bodyHtml: tpl?.bodyHtml ?? null,
   defaults: {
     subject: '{{defaultSubject}}',
+    // The standard message in plain words, as the simple editor shows it.
+    bodyText: entry.defaultText,
     bodyHtml: '{{content}}',
   },
+  // Friendly names for the fields, e.g. orderId → "Booking ID".
+  labels: Object.fromEntries(
+    [...entry.placeholders, 'details', 'defaultSubject']
+      .map((p) => [p, PLACEHOLDER_LABELS[p] || p]),
+  ),
   sample: { subject: entry.sample.subject },
 });
 
@@ -468,6 +502,7 @@ export const updateTemplate = async (req, res, next) => {
     const draft = {
       enabled: current?.enabled !== false,
       subject: current?.subject ?? null,
+      bodyText: current?.bodyText ?? null,
       bodyHtml: current?.bodyHtml ?? null,
       recipients: {
         includeCompanyCc: current?.recipients?.includeCompanyCc !== false,
@@ -481,10 +516,15 @@ export const updateTemplate = async (req, res, next) => {
       else if (body.enabled === false && entry.controlledBy === 'reports') errors.push(`"${entry.label}" is switched on and off in the Reports tab.`);
       else draft.enabled = body.enabled;
     }
-    Object.assign(draft, validateDraft(entry, { subject: body.subject, bodyHtml: body.bodyHtml }, errors));
+    Object.assign(draft, validateDraft(entry, {
+      subject: body.subject, bodyText: body.bodyText, bodyHtml: body.bodyHtml,
+    }, errors));
     // validateDraft only returns the fields it was given; restore the others.
     if (body.subject === undefined) draft.subject = current?.subject ?? null;
+    if (body.bodyText === undefined) draft.bodyText = current?.bodyText ?? null;
     if (body.bodyHtml === undefined) draft.bodyHtml = current?.bodyHtml ?? null;
+    // A message saved in the simple editor replaces any older HTML body.
+    if (body.bodyText !== undefined) draft.bodyHtml = null;
     // `{{defaultSubject}}` / `{{content}}` alone ARE the defaults: store nothing.
     if (draft.subject && draft.subject.replace(/\s/g, '') === '{{defaultSubject}}') draft.subject = null;
     if (draft.bodyHtml && draft.bodyHtml.replace(/\s/g, '') === '{{content}}') draft.bodyHtml = null;
@@ -505,6 +545,7 @@ export const updateTemplate = async (req, res, next) => {
     const before = {
       enabled: current?.enabled !== false,
       subject: current?.subject ?? null,
+      bodyText: current?.bodyText ?? null,
       bodyHtml: current?.bodyHtml ?? null,
       recipients: {
         includeCompanyCc: current?.recipients?.includeCompanyCc !== false,
@@ -534,7 +575,7 @@ export const updateTemplate = async (req, res, next) => {
       action: onlyToggle ? (draft.enabled ? 'enable' : 'disable') : 'update',
       summary: onlyToggle
         ? `"${entry.label}" email switched ${draft.enabled ? 'on' : 'off'}.`
-        : `"${entry.label}" email updated: ${changed.join(', ')}.`,
+        : `"${entry.label}" email updated: ${changed.map((k) => FIELD_NAMES[k] || k).join(', ')}.`,
       before: Object.fromEntries(changed.map((k) => [k, before[k]])),
       after: Object.fromEntries(changed.map((k) => [k, draft[k]])),
     });
@@ -555,7 +596,7 @@ export const resetTemplate = async (req, res, next) => {
     const entry = findEntry(req, res);
     if (!entry) return undefined;
     const current = await EmailTemplate.findOne({ portal: portal(), key: entry.key }).lean();
-    const customised = current && (current.subject || current.bodyHtml
+    const customised = current && (current.subject || current.bodyText || current.bodyHtml
       || current.recipients?.includeCompanyCc === false || current.recipients?.extraCc?.length);
     if (!customised) {
       return res.status(200).json({ success: true, data: templateDetail(entry, current), unchanged: true });
@@ -566,6 +607,7 @@ export const resetTemplate = async (req, res, next) => {
       {
         $set: {
           subject: null,
+          bodyText: null,
           bodyHtml: null,
           recipients: { includeCompanyCc: true, extraCc: [] },
           updatedBy: req.user?._id || null,
@@ -581,8 +623,10 @@ export const resetTemplate = async (req, res, next) => {
       key: entry.key,
       action: 'reset',
       summary: `"${entry.label}" email reset to the default wording and recipients.`,
-      before: { subject: current.subject, bodyHtml: current.bodyHtml, recipients: current.recipients },
-      after: { subject: null, bodyHtml: null, recipients: { includeCompanyCc: true, extraCc: [] } },
+      before: {
+        subject: current.subject, bodyText: current.bodyText ?? null, bodyHtml: current.bodyHtml, recipients: current.recipients,
+      },
+      after: { subject: null, bodyText: null, bodyHtml: null, recipients: { includeCompanyCc: true, extraCc: [] } },
     });
 
     return res.status(200).json({ success: true, data: templateDetail(entry, saved) });
@@ -599,19 +643,27 @@ export const resetTemplate = async (req, res, next) => {
 const renderDraft = async (entry, body = {}) => {
   const errors = [];
   const tpl = await EmailTemplate.findOne({ portal: portal(), key: entry.key }).lean();
+  // A draft from the simple editor replaces the stored message and any older
+  // HTML body, exactly as saving it would.
+  const textGiven = body.bodyText !== undefined;
   const draft = validateDraft(entry, {
     subject: body.subject !== undefined ? body.subject : (tpl?.subject ?? null),
-    bodyHtml: body.bodyHtml !== undefined ? body.bodyHtml : (tpl?.bodyHtml ?? null),
+    bodyText: textGiven ? body.bodyText : (tpl?.bodyText ?? null),
+    bodyHtml: textGiven ? null : body.bodyHtml !== undefined ? body.bodyHtml : (tpl?.bodyHtml ?? null),
   }, errors);
   if (errors.length) return { errors };
 
+  const standard = stripDetailMarkers(entry.sample.body);
   const ctx = {
     ...entry.sample.context,
     defaultSubject: entry.sample.subject,
-    content: entry.sample.body,
+    content: standard,
+    details: extractDetails(entry.sample.body) ?? standard,
   };
   const subject = draft.subject ? renderTemplate(draft.subject, ctx) : entry.sample.subject;
-  const inner = draft.bodyHtml ? renderTemplate(draft.bodyHtml, ctx, { html: true }) : entry.sample.body;
+  const inner = draft.bodyText
+    ? renderPlainText(draft.bodyText, ctx)
+    : draft.bodyHtml ? renderTemplate(draft.bodyHtml, ctx, { html: true }) : standard;
   const settings = await storedSettings();
   return { subject, inner, settings };
 };

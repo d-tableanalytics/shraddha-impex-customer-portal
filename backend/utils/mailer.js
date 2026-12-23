@@ -4,6 +4,7 @@ dotenv.config();
 
 import { isBlockedRecipient, stripBlocked, COMPANY_CC } from './mailRecipients.js';
 import { resolveEmail, wrapInShell, fromLine, DEFAULT_SHELL } from './emailConfig.js';
+import { stripDetailMarkers } from './emailDetails.js';
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || 'smtp.ethereal.email',
@@ -55,7 +56,7 @@ export const sendEmail = async (to, rawSubject, rawHtmlBody, options = {}) => {
   } catch (err) {
     console.error('[Mailer] Email settings could not be applied — sending the default:', err.message);
     resolved = {
-      skip: null, subject: rawSubject, html: rawHtmlBody, includeCompanyCc: true, extraCc: [],
+      skip: null, subject: rawSubject, html: stripDetailMarkers(rawHtmlBody), includeCompanyCc: true, extraCc: [],
       shell: DEFAULT_SHELL, senderName: null,
     };
   }

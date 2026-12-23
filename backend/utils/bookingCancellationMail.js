@@ -87,7 +87,7 @@ export const buildCancellationMail = ({
     <p>Hi ${esc(name)},</p>
     <p>Your booking <strong>${esc(orderId)}</strong> has been <strong>${esc(verb)}</strong>${reason ? ` — ${esc(reason)}` : ''}.</p>
 
-    <div style="margin: 18px 0; padding: 14px 18px; background: #fdf3f1; border: 1px solid #f0d2cb; border-radius: 4px;">
+    <!--email-details--><div style="margin: 18px 0; padding: 14px 18px; background: #fdf3f1; border: 1px solid #f0d2cb; border-radius: 4px;">
       <div style="font-size: 11px; color: #a85a45; text-transform: uppercase; letter-spacing: 0.5px;">Booking Reference</div>
       <div style="font-size: 22px; font-weight: bold; color: #9e3b1a; font-family: monospace; margin-top: 2px;">${esc(orderId)}</div>
       <div style="margin-top: 10px; font-size: 13px; color: #9e3b1a;">
@@ -101,7 +101,7 @@ export const buildCancellationMail = ({
 
     <p>${stockReturned
       ? 'The reserved quantities have been returned to available stock. You are welcome to place a fresh booking for anything you still need.'
-      : 'No stock had yet been reserved against this booking, so none was affected.'}</p>
+      : 'No stock had yet been reserved against this booking, so none was affected.'}</p><!--/email-details-->
     <p>Thank you.</p>`;
 
   return { subject, body };

@@ -1,33 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { Eye, Loader2, RotateCcw, Save, Send, Lock, History as HistoryIcon } from "lucide-react";
+import {
+  Eye, Loader2, RotateCcw, Save, Send, Lock, History as HistoryIcon, Info, AlertTriangle, Undo2,
+} from "lucide-react";
 
 import { Drawer } from "../../../../components/ui/Drawer";
 import { Button } from "../../../../components/ui/Button";
 import { Badge } from "../../../../components/ui/Badge";
 import { ConfirmationDialog } from "../../../../components/ui/ConfirmationDialog";
 import { emailSettingsApi, errorMessage } from "../../../../services/emailSettings";
-import { formatWhen, parseList } from "./emailUi";
+import { formatWhen, parseList, toFriendly, fromFriendly } from "./emailUi";
 
 /**
- * One email's template, recipients, preview, test send and history.
+ * One email: its subject, message, recipients, preview, test send and history.
  *
- * The subject and body are TEMPLATES laid over what the system builds:
- * `{{defaultSubject}}` is the subject the portal would send, and `{{content}}`
- * is the body it builds — tables, totals and links included. Those two alone
- * are the default, so an admin adds text around them (or replaces them)
- * rather than rebuilding a booking table by hand.
+ * The message is PLAIN TEXT, written the way the customer will read it. Words
+ * in [square brackets] are filled in when the email is sent ([Customer name],
+ * [Booking ID] …), and [Details] is the reference box and tables the portal
+ * builds from the booking itself. Nothing here is HTML.
+ *
+ * The editor opens on the email's standard wording. An email nobody changed
+ * keeps going out exactly as the portal builds it; only a saved change
+ * replaces it.
  *
  * Read-only without the Edit cell: everything shows, nothing saves.
  */
 
-const DEFAULT_SUBJECT = "{{defaultSubject}}";
-const DEFAULT_BODY = "{{content}}";
-
-const PLACEHOLDER_HELP = {
-  content: "Everything the system builds for this email (tables, totals, links)",
-  defaultSubject: "The subject the system would use",
-};
+const inputClass =
+  "w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg shadow-sm outline-none "
+  + "focus:border-primary-500 focus:ring-1 focus:ring-primary-500 disabled:bg-slate-50 disabled:text-slate-600";
 
 export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => {
   const [tpl, setTpl] = useState(null);
@@ -37,13 +38,18 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
   const [history, setHistory] = useState([]);
   const [busy, setBusy] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const lastField = useRef("bodyHtml");
+  const lastField = useRef("message");
   const subjectRef = useRef(null);
-  const bodyRef = useRef(null);
+  const messageRef = useRef(null);
 
+  const labels = tpl?.labels || {};
+  const detailsToken = `[${labels.details || "Details"}]`;
+
+  /** The message the editor opens with: the saved one, or the standard wording. */
+  const startingMessage = (t) => toFriendly(t.bodyText ?? t.defaults?.bodyText ?? "", t.labels || {});
   const toForm = (t) => ({
-    subject: t.subject ?? DEFAULT_SUBJECT,
-    bodyHtml: t.bodyHtml ?? DEFAULT_BODY,
+    subject: t.subject ? toFriendly(t.subject, t.labels || {}) : "",
+    message: startingMessage(t),
     includeCompanyCc: t.includeCompanyCc,
     extraCc: (t.extraCc || []).join(", "),
   });
@@ -69,28 +75,36 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [emailKey]);
 
+  const messageChanged = Boolean(tpl && form && form.message !== startingMessage(tpl));
+
+  /** What preview, test and save send: only what the admin actually changed. */
+  const draft = () => ({
+    subject: form.subject.trim() ? fromFriendly(form.subject.trim(), labels) : null,
+    ...(messageChanged ? { bodyText: fromFriendly(form.message, labels) } : {}),
+  });
+
   // Live preview, a moment after typing stops.
   useEffect(() => {
-    if (!form || !emailKey) return undefined;
+    if (!form || !emailKey || !tpl) return undefined;
     const timer = setTimeout(() => {
-      emailSettingsApi.preview(emailKey, { subject: form.subject, bodyHtml: form.bodyHtml })
+      emailSettingsApi.preview(emailKey, draft())
         .then((p) => { setPreview(p); setPreviewError(null); })
         .catch((err) => setPreviewError(errorMessage(err, "Preview failed.")));
     }, 500);
     return () => clearTimeout(timer);
-  }, [emailKey, form?.subject, form?.bodyHtml]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [emailKey, tpl, form?.subject, form?.message]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (field) => (e) => {
     const value = e.target.type === "checkbox" ? e.target.checked : e.target.value;
     setForm((f) => ({ ...f, [field]: value }));
   };
 
-  /** Put a placeholder where the cursor was, in whichever field was last used. */
+  /** Put a field where the cursor was. [Details] only ever goes in the message. */
   const insert = (name) => {
     if (!canEdit) return;
-    const field = lastField.current;
-    const el = field === "subject" ? subjectRef.current : bodyRef.current;
-    const token = `{{${name}}}`;
+    const field = name === "details" ? "message" : lastField.current;
+    const el = field === "subject" ? subjectRef.current : messageRef.current;
+    const token = `[${labels[name] || name}]`;
     setForm((f) => {
       const value = f[field] ?? "";
       const start = el?.selectionStart ?? value.length;
@@ -104,14 +118,13 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
     setBusy("save");
     try {
       const saved = await emailSettingsApi.saveTemplate(emailKey, {
-        subject: form.subject,
-        bodyHtml: form.bodyHtml,
+        ...draft(),
         recipients: { includeCompanyCc: form.includeCompanyCc, extraCc: parseList(form.extraCc) },
         expectedVersion: tpl.version,
       });
       setTpl(saved);
       setForm(toForm(saved));
-      toast.success("Email template saved.");
+      toast.success("Email saved.");
       loadHistory();
       onSaved?.(saved);
     } catch (err) {
@@ -128,7 +141,7 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
       setTpl(saved);
       setForm(toForm(saved));
       setConfirmReset(false);
-      toast.success("Reset to the default wording and recipients.");
+      toast.success("Back to the standard email.");
       loadHistory();
       onSaved?.(saved);
     } catch (err) {
@@ -141,7 +154,7 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
   const sendTest = async () => {
     setBusy("test");
     try {
-      const out = await emailSettingsApi.sendTest(emailKey, { subject: form.subject, bodyHtml: form.bodyHtml });
+      const out = await emailSettingsApi.sendTest(emailKey, draft());
       toast.success(`Test email sent to ${out.to}.`);
       loadHistory();
     } catch (err) {
@@ -152,13 +165,19 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
   };
 
   const dirty = tpl && form && (
-    form.subject !== (tpl.subject ?? DEFAULT_SUBJECT)
-    || form.bodyHtml !== (tpl.bodyHtml ?? DEFAULT_BODY)
+    form.subject.trim() !== (tpl.subject ? toFriendly(tpl.subject, labels) : "")
+    || messageChanged
     || form.includeCompanyCc !== tpl.includeCompanyCc
     || parseList(form.extraCc).join(",") !== (tpl.extraCc || []).join(",")
   );
 
-  const placeholders = tpl ? ["content", "defaultSubject", ...tpl.placeholders] : [];
+  const usingOldHtml = Boolean(tpl?.bodyHtml && !tpl?.bodyText);
+  const status = !tpl ? null
+    : tpl.bodyText ? { variant: "primary", text: "Using your edited message" }
+      : usingOldHtml ? { variant: "warning", text: "Using an older custom HTML body" }
+        : { variant: "success", text: "Using the standard email" };
+  const missingDetails = form && !form.message.toLowerCase().includes(detailsToken.toLowerCase());
+  const fields = tpl ? ["details", ...tpl.placeholders] : [];
 
   return (
     <Drawer isOpen={Boolean(emailKey)} onClose={onClose} title={tpl ? tpl.label : "Email"} maxWidth="max-w-6xl">
@@ -170,10 +189,10 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
         <div className="flex flex-col gap-5" data-testid="email-template-editor">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>{tpl.trigger}</span>
+            {status && <Badge variant={status.variant}>{status.text}</Badge>}
             {tpl.locked && (
               <Badge variant="warning"><Lock size={11} className="mr-1" />Mandatory — always sent</Badge>
             )}
-            {tpl.customized && <Badge variant="primary">Customised</Badge>}
             {!canEdit && <Badge>View only</Badge>}
           </div>
 
@@ -190,43 +209,80 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
                   onFocus={() => { lastField.current = "subject"; }}
                   disabled={!canEdit}
                   maxLength={300}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg shadow-sm outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 disabled:bg-slate-50"
+                  placeholder={`Standard subject, e.g. "${tpl.sample?.subject || ""}"`}
+                  className={inputClass}
                 />
+                <p className="text-[11px] text-slate-500">Leave empty to keep the standard subject.</p>
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label htmlFor="email-body" className="text-xs font-semibold text-slate-700">Body (HTML)</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="email-message" className="text-xs font-semibold text-slate-700">Message</label>
+                  {canEdit && messageChanged && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, message: startingMessage(tpl) }))}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-primary-600 hover:text-primary-700"
+                    >
+                      <Undo2 size={12} /> Undo my changes
+                    </button>
+                  )}
+                </div>
                 <textarea
-                  id="email-body"
-                  ref={bodyRef}
-                  value={form.bodyHtml}
-                  onChange={set("bodyHtml")}
-                  onFocus={() => { lastField.current = "bodyHtml"; }}
+                  id="email-message"
+                  ref={messageRef}
+                  value={form.message}
+                  onChange={set("message")}
+                  onFocus={() => { lastField.current = "message"; }}
                   disabled={!canEdit}
-                  rows={12}
-                  spellCheck={false}
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg shadow-sm outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 disabled:bg-slate-50"
+                  rows={14}
+                  className={`${inputClass} leading-relaxed`}
                 />
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  <code>{"{{content}}"}</code> is everything the portal builds for this email. Keep it to send the
-                  full details, and add your own text before or after it. Scripts, forms and event handlers are
-                  removed when you save.
-                </p>
+                {usingOldHtml && (
+                  <div className="flex gap-2 px-3 py-2 rounded-lg bg-warning-50 border border-warning-200 text-[11px] text-warning-700">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                    <span>
+                      This email still uses a custom HTML body saved earlier. It stays in use until you save a
+                      message here, or reset the email.
+                    </span>
+                  </div>
+                )}
+                {missingDetails && (
+                  <div className="flex gap-2 px-3 py-2 rounded-lg bg-warning-50 border border-warning-200 text-[11px] text-warning-700">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                    <span>
+                      The message has no {detailsToken}, so the email will not show the booking details and tables.
+                    </span>
+                  </div>
+                )}
+                <div className="flex gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                  <Info size={14} className="shrink-0 mt-0.5 text-slate-400" />
+                  <span>
+                    Write the email the way the reader should see it. Leave an empty line between paragraphs.
+                    Words in <strong>[square brackets]</strong> are filled in automatically when the email is sent.{" "}
+                    <strong>{detailsToken}</strong> is where the booking details and tables appear.
+                    Put two stars around words to make them bold, like <code>**confirmed**</code>.
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-semibold text-slate-700">Placeholders</span>
+                <span className="text-xs font-semibold text-slate-700">Add a field</span>
                 <div className="flex flex-wrap gap-1.5">
-                  {placeholders.map((p) => (
+                  {fields.map((p) => (
                     <button
                       key={p}
                       type="button"
                       onClick={() => insert(p)}
                       disabled={!canEdit}
-                      title={PLACEHOLDER_HELP[p] || `Insert {{${p}}}`}
-                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-700 hover:bg-primary-50 hover:border-primary-200 disabled:opacity-60 disabled:hover:bg-slate-50"
+                      title={p === "details"
+                        ? "The booking details and tables the portal fills in"
+                        : `Insert [${labels[p] || p}] where the cursor is`}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] disabled:opacity-60 ${p === "details"
+                        ? "border-primary-200 bg-primary-50 text-primary-700 font-semibold hover:bg-primary-100"
+                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-primary-50 hover:border-primary-200"}`}
                     >
-                      {`{{${p}}}`}
+                      + {labels[p] || p}
                     </button>
                   ))}
                 </div>
@@ -273,7 +329,7 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
                     <div className="text-slate-500">Subject: <span className="font-semibold text-slate-800" data-testid="preview-subject">{preview.subject}</span></div>
                   </div>
                   {/* sandbox with no permissions: the preview can run nothing. */}
-                  <iframe title="Email preview" sandbox="" srcDoc={preview.html} className="w-full h-[440px] bg-white" />
+                  <iframe title="Email preview" sandbox="" srcDoc={preview.html} className="w-full h-[520px] bg-white" />
                 </div>
               ) : (
                 <div className="flex justify-center p-8"><Loader2 className="animate-spin text-slate-300" size={22} /></div>
@@ -284,7 +340,7 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
           {canEdit && (
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
               <Button variant="outline" size="sm" onClick={() => setConfirmReset(true)} disabled={Boolean(busy) || !tpl.customized}>
-                <RotateCcw size={14} className="mr-1.5" /> Reset to default
+                <RotateCcw size={14} className="mr-1.5" /> Reset to standard email
               </Button>
               <Button variant="outline" size="sm" onClick={sendTest} loading={busy === "test"} disabled={Boolean(busy)}>
                 {busy !== "test" && <Send size={14} className="mr-1.5" />} Send test to me
@@ -321,8 +377,8 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
         onClose={() => setConfirmReset(false)}
         onConfirm={reset}
         loading={busy === "reset"}
-        title="Reset this email?"
-        description="The subject, body and recipients go back to the portal's defaults. Whether the email is on or off does not change."
+        title="Go back to the standard email?"
+        description="The subject, message and recipients go back to the portal's standard ones. Whether the email is on or off does not change."
         confirmText="Reset"
         variant="danger"
       />

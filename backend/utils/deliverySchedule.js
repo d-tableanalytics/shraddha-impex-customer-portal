@@ -495,6 +495,7 @@ export async function sendDeliverySchedule(customer, { orderId = null } = {}) {
       if (parts.doc) {
         attachments = parts.attachments;
         html += [
+          '<!--email-details-->',
           `<h3 style="font-family:Arial,sans-serif;font-size:15px;margin:22px 0 6px;">`
           + `${esc(parts.doc.referenceLabel)} ${esc(parts.doc.reference)} — full schedule</h3>`,
           parts.tableHtml,
@@ -502,6 +503,7 @@ export async function sendDeliverySchedule(customer, { orderId = null } = {}) {
             ? `<p style="margin-top:10px;color:#555;font-size:13px;">Attached: `
               + `${attachments.map((a) => esc(a.filename)).join(' and ')}.</p>`
             : '',
+          '<!--/email-details-->',
         ].join('');
       }
     }

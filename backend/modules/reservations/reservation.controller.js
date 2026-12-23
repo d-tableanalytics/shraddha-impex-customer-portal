@@ -667,11 +667,11 @@ export const restoreBackorder = async (req, res, next) => {
       const body = `
         <p>Hi ${customerName},</p>
         <p>Good news! An item that was previously <strong>out of stock</strong> in your booking is now available again:</p>
-        <table style="border-collapse: collapse; margin: 12px 0;">
+        <!--email-details--><table style="border-collapse: collapse; margin: 12px 0;">
           <tr><td style="padding: 4px 12px; color: #777;">SKU Code</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.skuCode}</td></tr>
           <tr><td style="padding: 4px 12px; color: #777;">Quantity</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.quantity}</td></tr>
           <tr><td style="padding: 4px 12px; color: #777;">Reference</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.reservationId}</td></tr>
-        </table>
+        </table><!--/email-details-->
         <p>It has been moved back to your <strong>selection list</strong>. Please log in to your dashboard and <strong>confirm this booking</strong> to secure the stock. Note this selection will expire in 7 days if not confirmed.</p>
         <p>Thank you.</p>
       `;

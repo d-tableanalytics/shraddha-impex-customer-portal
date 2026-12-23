@@ -376,7 +376,7 @@ export const requestLoginOtp = async (req, res, next) => {
       otpEmailBody({ code: issued.code, name: user.user || null }),
       {
         emailKey: 'auth.otp',
-        context: { code: issued.code, name: user.user || '', minutes: Math.round(OTP_TTL_MS / 60000) },
+        context: { code: issued.code, name: user.user || 'there', minutes: Math.round(OTP_TTL_MS / 60000) },
       },
     );
 

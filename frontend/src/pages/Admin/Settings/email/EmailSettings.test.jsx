@@ -179,31 +179,62 @@ describe("Email Settings for an editor (Super Admin)", () => {
     expect(body.history).toMatchObject({ enabled: null, cron: null });
   });
 
-  test("the editor opens the template, previews it and saves edits", async () => {
-    signIn(SUPER);
-    emailSettingsApi.getTemplate.mockResolvedValue({
-      ...OVERVIEW.emails[0], key: "booking.confirmed", subject: null, bodyHtml: null,
-      defaults: { subject: "{{defaultSubject}}", bodyHtml: "{{content}}" }, sample: { subject: "Booking BK-1" },
-    });
-    emailSettingsApi.preview.mockResolvedValue({ subject: "Booking BK-1", from: "Portal <noreply@example.com>", html: "<p>x</p>" });
-    emailSettingsApi.saveTemplate.mockImplementation(async (k, body) => ({
-      ...OVERVIEW.emails[0], key: k, subject: body.subject, bodyHtml: null, version: 1, customized: true,
-    }));
+  const TEMPLATE = {
+    ...OVERVIEW.emails[0], key: "booking.confirmed", subject: null, bodyText: null, bodyHtml: null,
+    placeholders: ["customerName", "orderId"],
+    defaults: {
+      subject: "{{defaultSubject}}",
+      bodyText: "Hi {{customerName}},\n\nYour booking is **confirmed**.\n\n{{details}}\n\nThank you.",
+      bodyHtml: "{{content}}",
+    },
+    labels: { customerName: "Customer name", orderId: "Booking ID", details: "Details", defaultSubject: "Standard subject" },
+    sample: { subject: "Booking BK-1" },
+  };
+
+  const openEditor = async () => {
     openPage();
     const row = await screen.findByTestId("email-row-booking.confirmed");
     fireEvent.click(within(row).getByRole("button", { name: /edit booking confirmed/i }));
+    return screen.findByLabelText("Message");
+  };
 
-    const subject = await screen.findByLabelText("Subject");
-    expect(subject.value).toBe("{{defaultSubject}}");
+  test("the editor shows the standard wording in plain words, not code", async () => {
+    signIn(SUPER);
+    emailSettingsApi.getTemplate.mockResolvedValue(TEMPLATE);
+    emailSettingsApi.preview.mockResolvedValue({ subject: "Booking BK-1", from: "Portal <noreply@example.com>", html: "<p>x</p>" });
+
+    const message = await openEditor();
+    expect(message.value).toBe("Hi [Customer name],\n\nYour booking is **confirmed**.\n\n[Details]\n\nThank you.");
+    expect(message.value).not.toMatch(/\{\{|<p>/);
+    expect(screen.getByLabelText("Subject").value).toBe("");
+    expect(screen.getByText("Using the standard email")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("preview-subject").textContent).toBe("Booking BK-1"), { timeout: 2000 });
+    // Unchanged: the preview asks for the standard email, not a message.
+    expect(emailSettingsApi.preview).toHaveBeenLastCalledWith("booking.confirmed", { subject: null });
+  });
 
-    fireEvent.change(subject, { target: { value: "Thanks! {{defaultSubject}}" } });
+  test("editing the message and adding a field saves plain text with the fields", async () => {
+    signIn(SUPER);
+    emailSettingsApi.getTemplate.mockResolvedValue(TEMPLATE);
+    emailSettingsApi.preview.mockResolvedValue({ subject: "Booking BK-1", from: "Portal <noreply@example.com>", html: "<p>x</p>" });
+    emailSettingsApi.saveTemplate.mockImplementation(async (k, body) => ({
+      ...TEMPLATE, subject: body.subject, bodyText: body.bodyText, version: 1, customized: true,
+    }));
+
+    const message = await openEditor();
+    fireEvent.change(message, { target: { value: "Dear [customer NAME],\n\nAll set for " } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Booking ID" }));
+    expect(screen.getByText(/so the email will not show the booking details/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "+ Details" }));
+
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Booking [Booking ID] is ready" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(emailSettingsApi.saveTemplate).toHaveBeenCalledWith("booking.confirmed", {
-      subject: "Thanks! {{defaultSubject}}",
-      bodyHtml: "{{content}}",
+      subject: "Booking {{orderId}} is ready",
+      bodyText: "Dear {{customerName}},\n\nAll set for {{orderId}}{{details}}",
       recipients: { includeCompanyCc: true, extraCc: [] },
       expectedVersion: 0,
     }));
+    await waitFor(() => expect(screen.getByText("Using your edited message")).toBeTruthy());
   });
 });

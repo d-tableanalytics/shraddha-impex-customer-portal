@@ -191,7 +191,7 @@ const bookingEmail = ({ customerName, orderNumber, lines, dueAt, allocation = fa
     : '<strong>created the booking for you</strong>'} and reserved the stock
        against it. No action was needed from your side.</p>
 
-    <div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
+    <!--email-details--><div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
       <div style="font-size: 11px; color: #5a7ca8; text-transform: uppercase; letter-spacing: 0.5px;">Booking ID</div>
       <div style="font-size: 22px; font-weight: bold; color: #1a5b9e; font-family: monospace; margin-top: 2px;">${esc(orderNumber)}</div>
     </div>
@@ -223,7 +223,7 @@ const bookingEmail = ({ customerName, orderNumber, lines, dueAt, allocation = fa
 
     <p>If you no longer need this, please contact us at
        <strong>support@shraddhaimpex.net</strong> with your Booking ID and we will cancel it for you.</p>
-    ` : ''}
+    ` : ''}<!--/email-details-->
 
     <p>Thank you for your business.</p>
   `;

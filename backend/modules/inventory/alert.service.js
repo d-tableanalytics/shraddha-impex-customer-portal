@@ -242,7 +242,7 @@ const alertEmailBody = (alert, rule) => {
     ['Raised', escapeHtml(new Date(alert.firstSeenAt || Date.now()).toLocaleString('en-IN'))],
   ].filter(Boolean);
 
-  return `
+  return `<!--email-details-->
     <div style="border-left:4px solid ${colour};padding:0 0 0 14px;margin:0 0 18px">
       <p style="margin:0 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:${colour}">
         ${escapeHtml(alert.severity)} &middot; ${escapeHtml(alert.category)}
@@ -260,7 +260,7 @@ const alertEmailBody = (alert, rule) => {
     <p style="margin:20px 0 0;font-size:12px;color:#94a3b8">
       You are receiving this because your role (${escapeHtml((rule.notifyRoles || []).join(', '))})
       is set to be notified of this alert. It is also in your notifications in the portal.
-    </p>`;
+    </p><!--/email-details-->`;
 };
 
 /**

@@ -266,9 +266,9 @@ export const clearOtps = async (email, now = new Date()) =>
 export const otpEmailBody = ({ code, name, minutes = Math.round(OTP_TTL_MS / 60000) }) => `
   <p style="margin:0 0 12px;">Hello ${name ? String(name) : 'there'},</p>
   <p style="margin:0 0 16px;">Use this code to sign in to the Shraddha Impex Portal:</p>
-  <p style="margin:0 0 16px; font-size:30px; font-weight:bold; letter-spacing:8px; color:#1a5b9e;">
+  <!--email-details--><p style="margin:0 0 16px; font-size:30px; font-weight:bold; letter-spacing:8px; color:#1a5b9e;">
     ${code}
-  </p>
+  </p><!--/email-details-->
   <p style="margin:0 0 8px;">The code expires in ${minutes} minutes and can be used once.</p>
   <p style="margin:0; color:#777;">
     If you did not try to sign in, you can ignore this email — nobody can use the

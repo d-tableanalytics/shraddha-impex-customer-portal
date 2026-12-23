@@ -349,8 +349,8 @@ export const sendIndentRaisedMails = async ({
     <p>Your indent has been <strong>raised successfully</strong>. The ${units} unit(s) below are
        not in stock today, so they have been recorded as an indent and will be fulfilled as soon
        as fresh stock is received.</p>
-    ${placedByLine(placedBy)}
-    ${facts('customer')}
+    <!--email-details-->${placedByLine(placedBy)}
+    ${facts('customer')}<!--/email-details-->
     <p>We will email you the moment material is inwarded against this indent, and the booking
        will be raised for you automatically — no action is needed from your side.</p>
     <p>Thank you for your business.</p>`;
@@ -359,8 +359,8 @@ export const sendIndentRaisedMails = async ({
     <p><strong>A new indent has been raised and needs to be actioned.</strong></p>
     <p>${esc(name)} requested ${units} unit(s) across ${count} line(s) that could not be
        fulfilled from available stock. No booking exists for this request.</p>
-    ${placedBy?.name ? `<p>Placed on the customer's behalf by <strong>${esc(placedBy.name)}</strong>.</p>` : ''}
-    ${facts('support')}
+    <!--email-details-->${placedBy?.name ? `<p>Placed on the customer's behalf by <strong>${esc(placedBy.name)}</strong>.</p>` : ''}
+    ${facts('support')}<!--/email-details-->
     <p>Please arrange procurement or set an expected availability date from
        <strong>Indent History</strong>.</p>`;
 
@@ -476,7 +476,7 @@ export const sendBookingMails = async ({
   const customerBody = `
     <p>Hi ${esc(name)},</p>
     <p>Your booking is <strong>confirmed</strong>.</p>
-    ${placedByLine(placedBy)}
+    <!--email-details-->${placedByLine(placedBy)}
     ${facts('customer')}
     ${hasIndent
       ? `<p>Of the ${totalRequested} unit(s) booked, <strong>${totalConfirmed}</strong> were confirmed
@@ -488,7 +488,7 @@ export const sendBookingMails = async ({
     <p style="margin: 16px 0; padding: 12px 16px; background: #fff8e6; border-left: 4px solid #f0a500; font-size: 14px;">
       <strong>Please note:</strong> the turnaround time (TAT) for this booking is
       <strong>7 days</strong> from the date of confirmation.
-    </p>`}
+    </p>`}<!--/email-details-->
     <p>Thank you for your business.</p>`;
 
   const supportBody = `
@@ -497,12 +497,12 @@ export const sendBookingMails = async ({
       : 'A booking has been confirmed.'}</strong></p>
     <p>${esc(name)} confirmed ${totalRequested} unit(s): ${totalConfirmed} fulfilled from stock${
       hasIndent ? `, ${totalPending} recorded against indent ${esc(indentId)}` : ''}.</p>
-    ${placedBy?.name ? `<p>Placed on the customer's behalf by <strong>${esc(placedBy.name)}</strong>.</p>` : ''}
+    <!--email-details-->${placedBy?.name ? `<p>Placed on the customer's behalf by <strong>${esc(placedBy.name)}</strong>.</p>` : ''}
     ${facts('support')}
     ${hasIndent
       ? '<p>Please arrange procurement for the indented lines, or set an expected availability date '
         + 'from <strong>Indent History</strong>.</p>'
-      : ''}`;
+      : ''}<!--/email-details-->`;
 
   const subject = hasIndent
     ? `Booking ${orderNumber} confirmed (${totalConfirmed} units) — ${totalPending} on indent ${indentId}`
@@ -572,7 +572,7 @@ export const sendMaterialInwardMails = async ({ customer, lines, reference, extr
     <p><strong>Material has been inwarded</strong> against ${count === 1 ? 'an item' : 'items'} you
        have on indent. The received quantity does not yet cover the full indented quantity, so the
        indent stays open and the balance is still on order.</p>
-    ${facts('customer')}
+    <!--email-details-->${facts('customer')}<!--/email-details-->
     <p>As soon as the available quantity covers an indented line in full, the booking is raised for
        you automatically and we will email you the booking reference.</p>
     <p>Thank you for your patience.</p>`;
@@ -582,7 +582,7 @@ export const sendMaterialInwardMails = async ({ customer, lines, reference, extr
     <p>${esc(name)} has ${count} indent line(s) on ${count === 1 ? 'a SKU' : 'SKUs'} that were just
        inwarded. The receipt does not cover the indented quantity in full, so ${count === 1 ? 'the line remains' : 'the lines remain'}
        open and no booking has been raised.</p>
-    ${facts('support')}
+    <!--email-details-->${facts('support')}<!--/email-details-->
     <p>Please confirm whether the balance is on order, and update the expected availability date
        from <strong>Indent History</strong>.</p>`;
 
@@ -629,7 +629,7 @@ export const sendAutoBookSupportMail = async ({ customer, orderNumber, lines, du
        so ${allocation
     ? `it was allocated to booking <strong>${esc(orderNumber)}</strong> (the booking the indent belongs to), as a new inward allocation with its own pick list`
     : `booking <strong>${esc(orderNumber)}</strong> was created and the stock reserved against it`}.</p>
-    ${customerBlock(customer, { audience: 'support' })}
+    <!--email-details-->${customerBlock(customer, { audience: 'support' })}
     ${indentTable(lines.map((l) => ({
       skuCode: l.skuCode,
       msilCode: l.msilCode,
@@ -640,7 +640,7 @@ export const sendAutoBookSupportMail = async ({ customer, orderNumber, lines, du
     <p>Total ${allocation ? 'allocated' : 'reserved'}: <strong>${total}</strong> unit(s). ${dueAt
     ? `The customer has been asked to raise their PO by <strong>${esc(dueAt)}</strong>; the
        booking is cancelled automatically if none arrives.`
-    : 'The booking already has its PO.'}</p>`;
+    : 'The booking already has its PO.'}</p><!--/email-details-->`;
 
   const ok = await sendEmail(
     support.to,
