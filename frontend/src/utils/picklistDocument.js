@@ -426,6 +426,41 @@ export const readyPicklistFromSalesBooking = (booking, items, opts) => {
   };
 };
 
+/**
+ * THE OVERALL DISPATCHED PICKLIST — ONE document for everything in the
+ * Dispatched table: every dispatch of this booking (Dispatched or Delivered),
+ * added up per SKU, so a SKU sent in several picklists or from several
+ * arrivals prints once with its total. A projection like the Ready to Dispatch
+ * picklist: nothing is stored, so a new dispatch is in it the moment it is in
+ * the table, and a released (cancelled) picklist never is.
+ *
+ * @param {{ line: object, quantity: number }[]} items  The Dispatched table's rows.
+ */
+export const dispatchedPicklistFromSalesBooking = (booking, items, opts) => {
+  // One pick line per SKU, however many lines, arrivals or picklists it spans.
+  const bySku = new Map();
+  for (const { line, quantity } of items || []) {
+    const key = line.skuCode ?? line.lineId ?? line.id;
+    if (!bySku.has(key)) bySku.set(key, { line, quantity: 0 });
+    bySku.get(key).quantity += Number(quantity) || 0;
+  }
+  const batch = {
+    entries: [...bySku.values()]
+      .filter(({ quantity }) => quantity > 0)
+      .map(({ line, quantity }) => ({ line, allocation: { quantity, status: "Dispatched" } })),
+  };
+  const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
+  return doc && {
+    ...doc,
+    allocationLabel: "Overall Dispatched",
+    requestedDispatchDate: null,
+    picklistReference: null,
+    picklistRemarks: null,
+    picklistCreatedBy: null,
+    picklistCreatedAt: null,
+  };
+};
+
 export const allocationPicklistFromCustomerOrder = (order, batch) => {
   const doc = picklistFromCustomerOrder({ ...order, lineItems: batchLines(batch), items: [], value: null });
   return doc && { ...doc, ...batchFields(batch, order.orderNumber ?? order.orderId) };
@@ -438,4 +473,5 @@ export default {
   allocationPicklistFromCustomerOrder,
   dispatchPicklistFromSalesBooking,
   readyPicklistFromSalesBooking,
+  dispatchedPicklistFromSalesBooking,
 };

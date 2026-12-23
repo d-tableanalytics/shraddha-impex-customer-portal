@@ -92,10 +92,13 @@ const PicklistLinks = ({ id, label, onView, onDownload, downloading, setDownload
  * @param {Function} [onDownloadReadyPicklist] (items) => Promise.
  * @param {Function} [onViewPicklist]     (picklist) — a dispatch batch's picklist.
  * @param {Function} [onDownloadPicklist] (picklist) => Promise.
+ * @param {Function} [onViewDispatchedPicklist]     (items) — ONE picklist for the whole Dispatched table.
+ * @param {Function} [onDownloadDispatchedPicklist] (items) => Promise.
  */
 export const DispatchWorkflowSection = ({
   lines, orderId, bookingDate = null, indentBySku = null, canManage = false, poRaised = false, blockedReason = null,
   onDispatch, onSetStatus, onCancel, onViewReadyPicklist, onDownloadReadyPicklist, onViewPicklist, onDownloadPicklist,
+  onViewDispatchedPicklist, onDownloadDispatchedPicklist,
 }) => {
   const [selected, setSelected] = useState({}); // key -> qty (string, as typed)
   const [separateByArrival, setSeparateByArrival] = useState(true);
@@ -193,6 +196,10 @@ export const DispatchWorkflowSection = ({
   const tableUnits = tableItems.reduce((n, i) => n + (i.quantity || 0), 0);
   const hasPending = pending.length > 0;
   const selectionUnits = chosen.reduce((n, r) => n + (Number(selected[r.key]) || 0), 0);
+  // Everything the Dispatched table lists: what the overall picklist holds.
+  // Each row is one dispatch, counted once; the document adds them up per SKU.
+  const dispatchedItems = dispatched.map((row) => ({ line: row.line, quantity: Number(row.dispatch.quantity) || 0 }));
+  const dispatchedUnits = dispatchedItems.reduce((n, i) => n + i.quantity, 0);
 
   return (
     <div className="flex flex-col gap-6" data-testid="dispatch-workflow">
@@ -383,10 +390,33 @@ export const DispatchWorkflowSection = ({
 
       {/* ── 2. DISPATCHED (history) ───────────────────────────────────────── */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm" data-testid="dispatched">
-        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <CheckCircle2 size={18} className="text-emerald-600" />
-          <h3 className="text-sm font-bold text-slate-800">Dispatched</h3>
-          <span className="text-[11px] text-slate-500">every dispatch of this booking with its picklist, kept for reference</span>
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <CheckCircle2 size={18} className="text-emerald-600" />
+            <h3 className="text-sm font-bold text-slate-800">Dispatched</h3>
+            <span className="text-[11px] text-slate-500">every dispatch of this booking with its picklist, kept for reference</span>
+          </div>
+          {dispatchedUnits > 0 && (onViewDispatchedPicklist || onDownloadDispatchedPicklist) && (
+            <span className="inline-flex items-center gap-4" data-testid="dispatched-picklist">
+              <span className="text-[11px] text-slate-500">Overall picklist · {dispatchedUnits} pcs</span>
+              {onViewDispatchedPicklist && (
+                <button type="button" onClick={() => onViewDispatchedPicklist(dispatchedItems)} className={`${linkBtn} text-primary-700`}>
+                  <Receipt size={12} /> View overall picklist
+                </button>
+              )}
+              {onDownloadDispatchedPicklist && (
+                <button
+                  type="button"
+                  disabled={downloading === "dispatched-table"}
+                  aria-label="Download the overall dispatched picklist"
+                  onClick={async () => { setDownloading("dispatched-table"); try { await onDownloadDispatchedPicklist(dispatchedItems); } finally { setDownloading(null); } }}
+                  className={`${linkBtn} text-slate-700`}
+                >
+                  {downloading === "dispatched-table" ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} Download overall picklist
+                </button>
+              )}
+            </span>
+          )}
         </div>
         {dispatched.length === 0 ? (
           <p className="px-5 py-4 text-xs text-slate-500">Nothing dispatched yet.</p>

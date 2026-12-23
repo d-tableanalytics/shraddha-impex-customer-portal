@@ -23,6 +23,7 @@ import { PicklistPreview } from "../pricing/PicklistPreview";
 import { PriceTypeSelector } from "../pricing/PriceTypeSelector";
 import {
   picklistFromSalesBooking, allocationPicklistFromSalesBooking, dispatchPicklistFromSalesBooking, readyPicklistFromSalesBooking,
+  dispatchedPicklistFromSalesBooking,
 } from "../../utils/picklistDocument";
 import { AllocationsSection } from "./AllocationsSection";
 import { DispatchWorkflowSection } from "./DispatchWorkflowSection";
@@ -2417,6 +2418,11 @@ export const SalesBookingDrawer = ({ asPage = false, onClose }) => {
               )}
               onDownloadPicklist={async (picklist) => {
                 const ok = await handlePicklistPdf(dispatchPicklistFromSalesBooking(selected, picklist, { showBoxNo }));
+                if (!ok) toast.error("The PDF could not be generated.");
+              }}
+              onViewDispatchedPicklist={(items) => setAllocationDoc(dispatchedPicklistFromSalesBooking(selected, items, { showBoxNo }))}
+              onDownloadDispatchedPicklist={async (items) => {
+                const ok = await handlePicklistPdf(dispatchedPicklistFromSalesBooking(selected, items, { showBoxNo }));
                 if (!ok) toast.error("The PDF could not be generated.");
               }}
             />
