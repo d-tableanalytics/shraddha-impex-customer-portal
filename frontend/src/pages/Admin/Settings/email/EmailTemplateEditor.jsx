@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
-  Eye, Loader2, RotateCcw, Save, Send, Lock, History as HistoryIcon, Info, AlertTriangle, Undo2,
+  Eye, Loader2, RotateCcw, Save, Send, Lock, History as HistoryIcon, ChevronDown, ChevronUp, Info, AlertTriangle, Undo2,
 } from "lucide-react";
 
 import { Drawer } from "../../../../components/ui/Drawer";
@@ -36,6 +36,7 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState(null);
   const [history, setHistory] = useState([]);
+  const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const lastField = useRef("message");
@@ -352,10 +353,19 @@ export const EmailTemplateEditor = ({ emailKey, canEdit, onClose, onSaved }) => 
           )}
 
           <div className="flex flex-col gap-2 border-t border-slate-100 pt-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <HistoryIcon size={14} /> Change history
-            </div>
-            {history.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              aria-expanded={showHistory}
+              className="self-start flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-primary-700"
+              data-testid="toggle-history"
+            >
+              <HistoryIcon size={14} />
+              {showHistory ? "Hide change history" : "Show change history"}
+              <span className="font-normal text-slate-400">({history.length})</span>
+              {showHistory ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {!showHistory ? null : history.length === 0 ? (
               <p className="text-xs text-slate-400">No changes recorded for this email yet.</p>
             ) : (
               <ul className="flex flex-col divide-y divide-slate-100 text-xs">

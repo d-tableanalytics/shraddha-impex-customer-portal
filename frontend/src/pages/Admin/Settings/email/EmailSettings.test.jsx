@@ -237,4 +237,31 @@ describe("Email Settings for an editor (Super Admin)", () => {
     }));
     await waitFor(() => expect(screen.getByText("Using your edited message")).toBeTruthy());
   });
+
+  test("clicking anywhere on the email row opens the editor", async () => {
+    signIn(SUPER);
+    emailSettingsApi.getTemplate.mockResolvedValue(TEMPLATE);
+    emailSettingsApi.preview.mockResolvedValue({ subject: "Booking BK-1", from: "Portal <noreply@example.com>", html: "<p>x</p>" });
+    openPage();
+    fireEvent.click(await screen.findByTestId("email-row-open-booking.confirmed"));
+    expect(await screen.findByLabelText("Message")).toBeTruthy();
+    expect(emailSettingsApi.getTemplate).toHaveBeenCalledWith("booking.confirmed");
+  });
+
+  test("change history is hidden until the user asks to see it", async () => {
+    signIn(SUPER);
+    emailSettingsApi.getTemplate.mockResolvedValue(TEMPLATE);
+    emailSettingsApi.preview.mockResolvedValue({ subject: "Booking BK-1", from: "Portal <noreply@example.com>", html: "<p>x</p>" });
+    emailSettingsApi.history.mockResolvedValue([
+      { id: "h1", at: "2026-12-23T06:13:00Z", actorName: "Sumedh", summary: "\"Booking confirmed\" email switched on." },
+    ]);
+    await openEditor();
+    const toggle = await screen.findByTestId("toggle-history");
+    await waitFor(() => expect(toggle.textContent).toContain("(1)"));
+    expect(screen.queryByText(/email switched on/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText(/email switched on/)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/email switched on/)).toBeNull();
+  });
 });

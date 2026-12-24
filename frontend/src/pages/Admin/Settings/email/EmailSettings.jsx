@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
-import { Loader2, Lock, Pencil, Eye, Server, ShieldAlert } from "lucide-react";
+import { Loader2, Lock, Pencil, Eye, ShieldAlert } from "lucide-react";
 
 import { PageHeader } from "../../../../components/common/PageHeader";
 import { Card, CardContent } from "../../../../components/ui/Card";
@@ -92,9 +92,19 @@ const NotificationsTab = ({ data, canEdit, onToggle, onOpen, busyKey }) => {
                 const fixed = e.locked || e.controlledBy === "reports";
                 return (
                   <li key={e.key} className="flex flex-col sm:flex-row sm:items-center gap-3 py-3" data-testid={`email-row-${e.key}`}>
-                    <div className="flex-1 min-w-0">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onOpen(e.key)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onOpen(e.key); }
+                      }}
+                      title={canEdit ? "Click to edit this email" : "Click to view this email"}
+                      className="flex-1 min-w-0 cursor-pointer rounded-md -mx-2 px-2 py-1 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 group"
+                      data-testid={`email-row-open-${e.key}`}
+                    >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-800">{e.label}</span>
+                        <span className="text-sm font-semibold text-slate-800 group-hover:text-primary-700">{e.label}</span>
                         {e.locked && <Badge variant="warning"><Lock size={11} className="mr-1" />Mandatory</Badge>}
                         {e.controlledBy === "reports" && <Badge>On/off in Reports tab</Badge>}
                         {e.customized && <Badge variant="primary">Customised</Badge>}
@@ -254,17 +264,6 @@ const GeneralTab = ({ data, canEdit, onSaved }) => {
               value={form.brandColor} onChange={(e) => setForm((f) => ({ ...f, brandColor: e.target.value }))} />
           </div>
         </Field>
-      </Section>
-
-      <Section title="Mail server" subtitle={data.smtp.note}>
-        <div className="flex items-start gap-3 text-xs">
-          <Server size={16} className="text-slate-400 mt-0.5" />
-          <div className="flex flex-col gap-1">
-            <div>Status: {data.smtp.configured ? <Badge variant="success">Configured</Badge> : <Badge variant="danger">Not configured</Badge>}</div>
-            {data.smtp.configured && <div className="text-slate-600">Host: {data.smtp.host}:{data.smtp.port}</div>}
-            {data.smtp.fromAddress && <div className="text-slate-600">From address: {data.smtp.fromAddress}</div>}
-          </div>
-        </div>
       </Section>
 
       {canEdit && (
