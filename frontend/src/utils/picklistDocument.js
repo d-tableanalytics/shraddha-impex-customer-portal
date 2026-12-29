@@ -1,5 +1,7 @@
 import { asPrice, lineAmount, labelForPriceType, withGstParts } from "../constants/pricing";
 import { isMsilCustomer } from "./moq";
+import { picklistReference } from "./tataDispatch";
+import { dispatchReference } from "./dispatchWorkflow";
 
 /**
  * The picklist / PO document, as one shape.
@@ -351,14 +353,117 @@ const batchLines = (batch) => {
   }));
 };
 
+// 'split' batches (Tata partial picklists) print as "Partial Dispatch N";
+// every other batch keeps the original "Inward allocation N" — see
+// utils/allocationBatches.js, which is where `batch.kind` comes from.
+// 'dispatch' batches (Ready to Dispatch picklists, utils/dispatchWorkflow.js)
+// print as "Picklist N".
+const allocationLabelFor = (batch) => (batch.kind === "dispatch"
+  ? `Picklist ${batch.number}`
+  : batch.kind === "split" ? `Partial Dispatch ${batch.number}` : `Inward allocation ${batch.number}`);
+
+// The day a partial picklist is to go out — printed on its paper so the
+// warehouse works to the batch's own date, not the booking's. Null for an
+// inward allocation, which has no date of its own.
+// A partial picklist also carries its unique reference. The internal copy
+// adds its remarks / delivery instructions and who drew it and when; the
+// customer's copy does not.
+const batchFields = (batch, orderId, { internal = false } = {}) => {
+  const split = batch.kind === "split";
+  return {
+    allocationLabel: allocationLabelFor(batch),
+    requestedDispatchDate: split ? batch.requestedDispatchDate || null : null,
+    picklistReference: split ? picklistReference(orderId, batch.number) : null,
+    picklistRemarks: split && internal ? batch.remarks || null : null,
+    picklistCreatedBy: split && internal ? batch.createdByName || null : null,
+    picklistCreatedAt: split && internal ? batch.at || null : null,
+  };
+};
+
 export const allocationPicklistFromSalesBooking = (booking, batch, opts) => {
   const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
-  return doc && { ...doc, allocationLabel: `Inward allocation ${batch.number}` };
+  return doc && { ...doc, ...batchFields(batch, booking.orderId, { internal: true }) };
+};
+
+/**
+ * ONE READY-TO-DISPATCH PICKLIST — the same paper, holding each SKU's share of
+ * that picklist, labelled "Picklist N" with its reference (BO-…-PLn). Internal
+ * copy: who generated it, when, and its remarks.
+ */
+export const dispatchPicklistFromSalesBooking = (booking, picklist, opts) => {
+  const batch = { ...picklist, entries: picklist.entries.map(({ line, dispatch }) => ({ line, allocation: dispatch })) };
+  const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
+  return doc && {
+    ...doc,
+    allocationLabel: allocationLabelFor(picklist),
+    requestedDispatchDate: null,
+    picklistReference: dispatchReference(booking.orderId, picklist.number),
+    picklistRemarks: picklist.remarks || null,
+    picklistCreatedBy: picklist.createdByName || null,
+    picklistCreatedAt: picklist.at || null,
+  };
+};
+
+/**
+ * THE READY TO DISPATCH PICKLIST — ONE document for the whole table, shown
+ * automatically (no generate step): every unit listed there right now, each
+ * SKU on one pick line however many arrivals it comes from. A projection like
+ * the booking's own picklist: nothing is stored, so it always matches the table.
+ *
+ * @param {{ line: object, quantity: number }[]} items  The table's rows.
+ */
+export const readyPicklistFromSalesBooking = (booking, items, opts) => {
+  const batch = { entries: (items || []).map(({ line, quantity }) => ({ line, allocation: { quantity, status: "Ready for Dispatch" } })) };
+  const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
+  return doc && {
+    ...doc,
+    allocationLabel: "Ready to Dispatch",
+    requestedDispatchDate: null,
+    picklistReference: null,
+    picklistRemarks: null,
+    picklistCreatedBy: null,
+    picklistCreatedAt: null,
+  };
+};
+
+/**
+ * THE OVERALL DISPATCHED PICKLIST — ONE document for everything in the
+ * Dispatched table: every dispatch of this booking (Dispatched or Delivered),
+ * added up per SKU, so a SKU sent in several picklists or from several
+ * arrivals prints once with its total. A projection like the Ready to Dispatch
+ * picklist: nothing is stored, so a new dispatch is in it the moment it is in
+ * the table, and a released (cancelled) picklist never is.
+ *
+ * @param {{ line: object, quantity: number }[]} items  The Dispatched table's rows.
+ */
+export const dispatchedPicklistFromSalesBooking = (booking, items, opts) => {
+  // One pick line per SKU, however many lines, arrivals or picklists it spans.
+  const bySku = new Map();
+  for (const { line, quantity } of items || []) {
+    const key = line.skuCode ?? line.lineId ?? line.id;
+    if (!bySku.has(key)) bySku.set(key, { line, quantity: 0 });
+    bySku.get(key).quantity += Number(quantity) || 0;
+  }
+  const batch = {
+    entries: [...bySku.values()]
+      .filter(({ quantity }) => quantity > 0)
+      .map(({ line, quantity }) => ({ line, allocation: { quantity, status: "Dispatched" } })),
+  };
+  const doc = picklistFromSalesBooking({ ...booking, lines: batchLines(batch), value: null }, opts);
+  return doc && {
+    ...doc,
+    allocationLabel: "Overall Dispatched",
+    requestedDispatchDate: null,
+    picklistReference: null,
+    picklistRemarks: null,
+    picklistCreatedBy: null,
+    picklistCreatedAt: null,
+  };
 };
 
 export const allocationPicklistFromCustomerOrder = (order, batch) => {
   const doc = picklistFromCustomerOrder({ ...order, lineItems: batchLines(batch), items: [], value: null });
-  return doc && { ...doc, allocationLabel: `Inward allocation ${batch.number}` };
+  return doc && { ...doc, ...batchFields(batch, order.orderNumber ?? order.orderId) };
 };
 
 export default {
@@ -366,4 +471,7 @@ export default {
   picklistFromCustomerOrder,
   allocationPicklistFromSalesBooking,
   allocationPicklistFromCustomerOrder,
+  dispatchPicklistFromSalesBooking,
+  readyPicklistFromSalesBooking,
+  dispatchedPicklistFromSalesBooking,
 };

@@ -444,12 +444,63 @@ describe('the writes refuse a standalone booking, and say why', () => {
 });
 
 describe('an indent that is NOT a standalone booking stays off the desk', () => {
-  test('a closed or cancelled indent is not resurrected as a booking', async () => {
-    for (const [i, status] of ['Confirmed', 'Cancelled', 'Expired'].entries()) {
-      await indentLine(`BO-2026-${nextSeq()}`, `SKU-CLOSED-${i}`, 5, { status });
-    }
+  /**
+   * A CONFIRMED indent is not a booking; a CANCELLED one is a closed booking.
+   *
+   * This used to assert that all three of Confirmed, Cancelled and Expired
+   * stayed off the desk, on the reasoning that none of them is work the desk
+   * can do. That is still true of 'Confirmed' — the units became stock on a
+   * booking, which has its own order rows and is listed through them, so
+   * showing the spent indent as a second booking would double it.
+   *
+   * It is NOT the rule for the closed two any more (2026-12-14). A standalone
+   * booking is made of nothing but its indent, so closing the indent took the
+   * whole booking off the desk — the customer's request and its cancellation
+   * both vanished, and there was nowhere left to answer "what happened to it".
+   * A cancelled booking has to stay visible and say it is cancelled, which is
+   * what it now does; `status` carries the word and the desk badges it.
+   */
+  test('a CONFIRMED indent is not resurrected as a booking', async () => {
+    await indentLine(`BO-2026-${nextSeq()}`, 'SKU-CLOSED-0', 5, { status: 'Confirmed' });
     const { payload } = await call(getBookings);
     assert.deepEqual(payload.data, []);
+  });
+
+  test('a cancelled or expired standalone booking stays, and says so', async () => {
+    const cancelledId = `BO-2026-${nextSeq()}`;
+    const expiredId = `BO-2026-${nextSeq()}`;
+    await indentLine(cancelledId, 'SKU-CLOSED-1', 5, { status: 'Cancelled' });
+    await indentLine(expiredId, 'SKU-CLOSED-2', 5, { status: 'Expired' });
+
+    const { payload } = await call(getBookings);
+    const byId = new Map(payload.data.map((b) => [b.orderId, b]));
+    assert.equal(byId.get(cancelledId)?.status, 'Cancelled');
+    assert.equal(byId.get(expiredId)?.status, 'Expired');
+    // Still standalone, and still not something a PO can be raised against.
+    assert.equal(byId.get(cancelledId).standaloneIndent, true);
+    assert.equal(byId.get(cancelledId).canRaisePo, false);
+  });
+
+  test('a closed one opens in the drawer — a listed row must not 404', async () => {
+    const id = `BO-2026-${nextSeq()}`;
+    await indentLine(id, 'SKU-CLOSED-3', 5, { status: 'Cancelled' });
+    const { statusCode, payload } = await call(getBookingDetail, { params: { orderId: id } });
+    assert.equal(statusCode, 200);
+    assert.equal(payload.data.status, 'Cancelled');
+  });
+
+  test('a booking with ONE line cancelled is still a live booking, with its open lines only', async () => {
+    const id = `BO-2026-${nextSeq()}`;
+    await indentLine(id, 'SKU-MIX-OPEN', 4, { status: 'Pending' });
+    await indentLine(id, 'SKU-MIX-GONE', 6, { status: 'Cancelled' });
+
+    const { payload } = await call(getBookings);
+    const booking = payload.data.find((b) => b.orderId === id);
+    // Pending Indent, not Cancelled: part of this request is still owed.
+    assert.equal(booking.status, 'Pending Indent');
+    // And it reports the open line alone, exactly as it did before closed
+    // lines were read at all.
+    assert.deepEqual(booking.lines.map((l) => l.skuCode), ['SKU-MIX-OPEN']);
   });
 
   test('an indent with no indent number at all is not a booking', async () => {

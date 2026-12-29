@@ -41,6 +41,7 @@ import { ratesForSkus } from '../sales/pricing.service.js';
 import { indentAssignmentMode } from './config.service.js';
 import { isPlaceholderPo, PO_DEADLINE_DAYS } from '../../utils/bookingLock.js';
 import { sendEmail } from '../../utils/mailer.js';
+import { isEmailEnabled } from '../../utils/emailConfig.js';
 import { notifyUser, notifyAdmins } from '../../utils/notify.js';
 import { COMPANY_CC } from '../../utils/mailRecipients.js';
 import {
@@ -190,7 +191,7 @@ const bookingEmail = ({ customerName, orderNumber, lines, dueAt, allocation = fa
     : '<strong>created the booking for you</strong>'} and reserved the stock
        against it. No action was needed from your side.</p>
 
-    <div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
+    <!--email-details--><div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
       <div style="font-size: 11px; color: #5a7ca8; text-transform: uppercase; letter-spacing: 0.5px;">Booking ID</div>
       <div style="font-size: 22px; font-weight: bold; color: #1a5b9e; font-family: monospace; margin-top: 2px;">${esc(orderNumber)}</div>
     </div>
@@ -222,7 +223,7 @@ const bookingEmail = ({ customerName, orderNumber, lines, dueAt, allocation = fa
 
     <p>If you no longer need this, please contact us at
        <strong>support@shraddhaimpex.net</strong> with your Booking ID and we will cancel it for you.</p>
-    ` : ''}
+    ` : ''}<!--/email-details-->
 
     <p>Thank you for your business.</p>
   `;
@@ -751,7 +752,9 @@ export const announceIndentBooking = async (customer, made) => {
     type: 'order',
   });
 
-  if (customer.email && customer.preferences?.emailNotifications !== false) {
+  // Switched off in Admin → Email Settings counts as skipped, not failed.
+  const autoBookMailOn = await isEmailEnabled('indent.autoBooked');
+  if (customer.email && customer.preferences?.emailNotifications !== false && autoBookMailOn) {
     // AWAITED, and the result believed. This was fire-and-forget with a
     // .catch attached — but sendEmail handles its own errors and resolves
     // false rather than rejecting, so that catch was dead code and `emailed`
@@ -772,7 +775,13 @@ export const announceIndentBooking = async (customer, made) => {
       }),
       // Copied to the staff member who placed the booking (or raised the
       // indent it came from), if the desk did.
-      { cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...(await creatorEmailsForOrder(made.orderNumber))] },
+      {
+        cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC, ...(await creatorEmailsForOrder(made.orderNumber))],
+        emailKey: 'indent.autoBooked',
+        context: {
+          customerName, customerEmail: customer.email, company: customer.company || '', orderId: made.orderNumber,
+        },
+      },
     );
     if (delivered) {
       told.emailed += 1;
@@ -788,9 +797,11 @@ export const announceIndentBooking = async (customer, made) => {
     told.emailSkipped += 1;
     console.warn(
       `[Indent] no email for booking ${made.orderNumber}: `
-      + (customer.email
-        ? 'the customer has email notifications switched off.'
-        : 'no address on the account.'),
+      + (!customer.email
+        ? 'no address on the account.'
+        : !autoBookMailOn
+          ? 'this email is switched off in Email Settings.'
+          : 'the customer has email notifications switched off.'),
     );
   }
 

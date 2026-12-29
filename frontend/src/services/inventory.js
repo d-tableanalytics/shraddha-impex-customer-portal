@@ -353,8 +353,9 @@ export const inventoryApi = {
     return { data: r.data.data || [], summary: r.data.summary };
   },
 
-  getCategories: async () => {
-    const response = await api.get("/inventory/categories");
+  getCategories: async (brand) => {
+    const qs = brand ? `?brand=${encodeURIComponent(brand)}` : "";
+    const response = await api.get(`/inventory/categories${qs}`);
     return response.data.data || [];
   },
 

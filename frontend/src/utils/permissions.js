@@ -22,6 +22,8 @@
  * convenience, not a control.
  */
 
+import { CLOSED_BOOKING_STATUSES } from "../constants/bookingLifecycle";
+
 export const PERMISSIONS = {
   CREATE_ORDER: "create_order",
   MANAGE_ORDERS: "manage_orders",
@@ -60,6 +62,12 @@ export const PERMISSIONS = {
   POST_STOCK_IN: "post_stock_in",
   // Indent Stock Assignment: which customer indent arriving stock goes to.
   ASSIGN_INDENT_STOCK: "assign_indent_stock",
+  // Re-assign or cancel an inward allocation already made. The server accepts
+  // this OR assign_indent_stock (inventory.routes.js MAY_AMEND_ALLOCATION).
+  AMEND_INDENT_ALLOCATION: "amend_indent_allocation",
+  // Tata customers: draw, modify or cancel a partial picklist against a
+  // booking's own reserved quantity. MIRRORS backend/config/permissions.js.
+  GENERATE_PARTIAL_PICKLIST: "generate_partial_picklist",
   POST_STOCK_OUT: "post_stock_out",
   ADJUST_STOCK: "adjust_stock",
   APPROVE_ADJUSTMENT: "approve_adjustment",
@@ -157,6 +165,9 @@ export const PERMISSIONS = {
   CREATE_CUSTOMER_USERS: "create_customer_users",
   EDIT_CUSTOMER_USERS: "edit_customer_users",
   DELETE_CUSTOMER_USERS: "delete_customer_users",
+  // Admin → Email Settings (backend/config/permissions.js).
+  VIEW_EMAIL_SETTINGS: "view_email_settings",
+  MANAGE_EMAIL_SETTINGS: "manage_email_settings",
 
   /** Choose which tier price a booking is quoted at. MIRRORS the backend. */
   SET_BOOKING_PRICING: "set_booking_pricing",
@@ -269,6 +280,7 @@ export const FALLBACK_ROLE_PERMISSIONS = {
     PERMISSIONS.VIEW_INVENTORY_HEALTH,
     PERMISSIONS.VIEW_INVENTORY_IMPORT,
     PERMISSIONS.ASSIGN_INDENT_STOCK,
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
     PERMISSIONS.VIEW_O2D,
     PERMISSIONS.CREATE_O2D_ORDER,
     PERMISSIONS.WORK_O2D_STAGE,
@@ -515,8 +527,9 @@ export const canEditBooking = (user, booking) => {
  *   2. AFTER THE PO, the narrow key. Sales holds AMEND_BOOKING_POST_PO, which
  *      reopens the items and nothing else; Admin holds OVERRIDE_PO_LOCK, which
  *      reopens everything.
- *   3. BEFORE THE WAREHOUSE DOOR. A dispatched, delivered or cancelled booking
- *      is closed to everyone. `amendable` comes from the server with the
+ *   3. BEFORE THE WAREHOUSE DOOR. A delivered or cancelled booking is closed
+ *      to everyone; a dispatched one is amendable, bounded server-side by the
+ *      quantity that has shipped. `amendable` comes from the server with the
  *      booking (utils/bookingLock.js). A payload from before that field
  *      existed has it undefined, which reads as "no objection" and leaves such
  *      a client exactly as permissive as it was — the server still refuses.
@@ -559,6 +572,12 @@ export const canRaisePo = (user, booking) => {
   if (!hasPermission(user, PERMISSIONS.RAISE_PO)) return false;
   if (booking.canRaisePo === false) return false;
   if (booking.expiry?.expired) return false;
+  // A CANCELLED booking has nothing to raise a PO against either. The expiry
+  // test above does not cover it: a booking cancelled yesterday is not expired,
+  // so the action stayed on offer and could only ever be refused by the server.
+  // 'Expired' is here as well because a STANDALONE booking reports its indent's
+  // status and has no order rows at all.
+  if (CLOSED_BOOKING_STATUSES.includes(booking.status)) return false;
   return true;
 };
 
@@ -566,9 +585,13 @@ export const canRaisePo = (user, booking) => {
 export const poBlockedReason = (booking) => {
   if (!booking) return null;
   if (booking.locked) return null;
-  if (booking.expiry?.expired) {
+  if (booking.expiry?.expired || booking.status === 'Expired') {
     return 'This booking has expired. The reserved stock has been released. '
       + 'Please create a new booking.';
+  }
+  if (booking.status === 'Cancelled') {
+    return 'This booking was cancelled. Its stock has been released, so no PO '
+      + 'can be raised against it. Please create a new booking.';
   }
   return null;
 };

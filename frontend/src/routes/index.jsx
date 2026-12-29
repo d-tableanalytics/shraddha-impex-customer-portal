@@ -17,12 +17,19 @@ const OrderHistory = lazy(lazyPage("OrderHistory"));
 const BulkUpload = lazy(lazyPage("BulkUpload"));
 const IndentHistory = lazy(lazyPage("IndentHistory"));
 const SalesDesk = lazy(lazyPage("SalesDesk"));
+// The full-page record views. Each sits behind the SAME guard as the listing
+// it is opened from, so a URL cannot reach a booking by a door its list is
+// shut to; each page re-checks the permission itself as well.
+const SalesBookingPage = lazy(lazyPage("SalesBookingPage"));
+const BookingDetailPage = lazy(lazyPage("BookingDetailPage"));
+const IndentDetailPage = lazy(lazyPage("IndentDetailPage"));
 const Admin = lazy(lazyPage("Admin"));
 const UserManagement = lazy(lazyPage("UserManagement"));
 // Admin - Product Details. Descriptions, photographs and videos,
 // the content the inventory slide-over shows. The page re-checks the
 // permission itself, and every underlying API is guarded server-side.
 const ProductDetailsAdmin = lazy(lazyPage("ProductDetailsAdmin"));
+const EmailSettings = lazy(lazyPage("EmailSettings"));
 const AuthLayout = lazy(lazyPage("AuthLayout"));
 const Login = lazy(lazyPage("Login"));
 const Inventory = lazy(lazyPage("Inventory"));
@@ -89,12 +96,22 @@ export const router = createBrowserRouter([
                 element: <ModuleRoute module="customer_portal" submodule="booking_history"><OrderHistory /></ModuleRoute>,
               },
               {
+                // One booking, full page. Same cell as the list above.
+                path: "orders/history/:orderNumber",
+                element: <ModuleRoute module="customer_portal" submodule="booking_history"><BookingDetailPage /></ModuleRoute>,
+              },
+              {
                 path: "orders/bulk-upload",
                 element: <ModuleRoute module="customer_portal" submodule="bulk_upload"><BulkUpload /></ModuleRoute>,
               },
               {
                 path: "orders/indent-history",
                 element: <ModuleRoute module="customer_portal" submodule="indent_history"><IndentHistory /></ModuleRoute>,
+              },
+              {
+                // One indent, full page. Same cell as the list above.
+                path: "orders/indent-history/:indentNumber",
+                element: <ModuleRoute module="customer_portal" submodule="indent_history"><IndentDetailPage /></ModuleRoute>,
               },
             ],
           },
@@ -103,6 +120,11 @@ export const router = createBrowserRouter([
             // underlying API is guarded server-side.
             path: "sales",
             element: <ModuleRoute module="sales" submodule="bookings"><SalesDesk /></ModuleRoute>,
+          },
+          {
+            // One booking, full page. Same cell as the desk it opens from.
+            path: "sales/bookings/:orderId",
+            element: <ModuleRoute module="sales" submodule="bookings"><SalesBookingPage /></ModuleRoute>,
           },
           {
             path: "admin",
@@ -139,6 +161,12 @@ export const router = createBrowserRouter([
           {
             path: "admin/product-details",
             element: <ModuleRoute module="inventory" submodule="product_content"><ProductDetailsAdmin /></ModuleRoute>,
+          },
+          {
+            // Admin → Email Settings. View opens it; every save is re-checked
+            // server-side against administration.email_settings.edit.
+            path: "admin/email-settings",
+            element: <ModuleRoute module="administration" submodule="email_settings"><EmailSettings /></ModuleRoute>,
           },
           {
             path: "inventory",

@@ -76,21 +76,38 @@ export const canAmendLockedItems = (user) =>
  * for anyone holding the override. Adding a line to a delivered booking would
  * have taken stock out of inventory for goods that are never going to be picked.
  *
- * So amendment stops at the warehouse door. A booking may be amended while it
- * is still being prepared — the lifecycle's first two stages — and not after:
+ * So amendment stops at DELIVERY:
  *
  *   PO Received / Booked   yes, being prepared ('Booked' is the legacy spelling)
  *   Ready for Dispatch     yes, picked but still here
- *   Dispatched             no, the goods have left
- *   Delivered              no, the order is complete
+ *   Dispatched             yes — see the decision below
+ *   Delivered              no, the order is complete and the goods are theirs
  *   Cancelled              no, the stock has already gone back
  *
- * This bound applies to EVERY caller including the wildcard. It is not a
- * permission that someone senior can be given more of; it is a statement about
- * where the goods are. A delivered order that genuinely needs changing is a
- * return or a credit note, which is a workflow of its own and not this one.
+ * ── DISPATCHED IS AMENDABLE (decided 2026-12-11, by the product owner) ──────
+ *
+ * It was closed until then, on the reasoning that goods which have left the
+ * building cannot be re-picked. The decision went the other way: a dispatch is
+ * in flight, the customer can still revise, and the desk needs to be able to
+ * follow them without cancelling and re-booking the whole order.
+ *
+ * WHAT THIS COSTS, STATED PLAINLY because it is a real cost and not a detail.
+ * A line records what was CONFIRMED, never how much physically went on the
+ * lorry — there is no per-line shipped quantity in the data. So reducing a
+ * dispatched line credits its units back to inventory as though they had not
+ * gone, and nothing here can tell the difference. On a dispatch that is
+ * genuinely in transit that is the right answer (the goods come back); on one
+ * already with the customer it would overstate stock, which is exactly why
+ * DELIVERED stays closed — Delivered is the event that says the units are
+ * theirs for good.
+ *
+ * The remaining bound applies to EVERY caller including the wildcard. It is
+ * not a permission someone senior can be given more of; it is a statement
+ * about where the goods are. A delivered order that genuinely needs changing
+ * is a return or a credit note, which is a workflow of its own and not this
+ * one.
  */
-export const AMENDABLE_STATUSES = ['PO Received', 'Booked', 'Ready for Dispatch'];
+export const AMENDABLE_STATUSES = ['PO Received', 'Booked', 'Ready for Dispatch', 'Dispatched'];
 
 /** 'Cancelled' lines have already had their stock settled back. */
 const isCancelled = (order) => order?.status === 'Cancelled';

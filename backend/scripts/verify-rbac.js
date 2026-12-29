@@ -224,10 +224,13 @@ const DELIBERATE_ADDITIONS = {
      * remain shut to the role that raised the PO. What this opens is the
      * booking's items, through the same stock ledger, transaction and audit
      * path a pre-PO amendment already uses, and the customer is emailed every
-     * change. A dispatched, delivered or cancelled booking is closed to it and
+     * change. A delivered or cancelled booking is closed to it and
      * to the wildcard alike (utils/bookingLock.js).
      */
     PERMISSIONS.AMEND_BOOKING_POST_PO,
+    // Tata bookings: draw, modify or cancel a partial picklist against the
+    // customer's own already-reserved quantity.
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
     ...WORK_QUEUE_DOER,
   ]),
   // O2D stage 7's acknowledgement and stage 9's dispatch.

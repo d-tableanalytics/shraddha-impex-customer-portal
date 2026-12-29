@@ -828,6 +828,11 @@ export const updatePlanning = async (req, res, next) => {
 /**
  * GET /api/v1/inventory/categories
  * Distinct categories across the caller's permitted brands, for the filter.
+ *
+ * Query: brand (optional) — narrows to that one brand's categories, for the
+ * dependent Brand -> Category filter on the dashboard. Still checked against
+ * the caller's own brand scope, the same way every other brand-filtered read
+ * in this controller is.
  */
 export const listCategories = async (req, res, next) => {
   try {
@@ -836,7 +841,15 @@ export const listCategories = async (req, res, next) => {
       return res.status(200).json({ success: true, data: [] });
     }
 
-    const raw = await Product.distinct('category', { brand: { $in: brands } });
+    const brand = typeof req.query.brand === 'string' ? req.query.brand.trim() : '';
+    if (brand && !canAccessBrand(req.user, brand)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access to this brand is restricted for your account.',
+      });
+    }
+
+    const raw = await Product.distinct('category', { brand: brand || { $in: brands } });
     const categories = [...new Set(raw.filter(Boolean).map((c) => String(c).trim()))].sort();
 
     res.status(200).json({ success: true, data: categories });

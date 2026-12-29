@@ -26,6 +26,7 @@ import {
   resolveBookingCustomer, loadBookingCustomer, creatorStamp, actorName, customerLabel,
 } from '../../utils/bookingActor.js';
 import { creatorEmails } from '../../utils/bookingRecipients.js';
+import { announceIndentOnlyBookingEnd } from '../../utils/bookingEndNotice.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
 
 /**
@@ -239,10 +240,41 @@ export const getReservations = async (req, res, next) => {
  * fence is a question about WHOSE records, which is what utils/dataScope.js
  * answers; what a reader may DO with an indent is unchanged below.
  */
+/**
+ * The statuses this endpoint serves.
+ *
+ * OPEN is the default and is what every caller has always got: the indent
+ * queue — quantities still waiting for stock. The selection list and the
+ * "Indent" badge on Booking History are built from it, and a cancelled line in
+ * either would be a bug, which is why widening the default was not an option.
+ *
+ * `?include=cancelled` adds the closed ones, for Indent History: an indent
+ * cancelled with its booking used to vanish from that screen altogether, so a
+ * customer asking "what happened to my indent?" had nothing to point at. It is
+ * OPT-IN for exactly that reason — one screen wants the history, the others
+ * want the queue.
+ *
+ * 'Expired' rides along with 'Cancelled': both are closed indents, and which
+ * word a row carries depends only on whether a person or the 7-day job closed
+ * it. Showing one and hiding the other would be an arbitrary half-answer.
+ */
+const OPEN_INDENT_STATUSES = ['Pending', 'Partially Confirmed'];
+const CLOSED_INDENT_STATUSES = ['Cancelled', 'Expired'];
+
 export const getPendingReservations = async (req, res, next) => {
   try {
     const seesEverything = seesAllRecords(req.user);
-    const filter = { status: { $in: ['Pending', 'Partially Confirmed'] } };
+    const withClosed = String(req.query?.include || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .includes('cancelled');
+    const filter = {
+      status: {
+        $in: withClosed
+          ? [...OPEN_INDENT_STATUSES, ...CLOSED_INDENT_STATUSES]
+          : OPEN_INDENT_STATUSES,
+      },
+    };
     if (!seesEverything) {
       filter.customerId = req.user._id;
     }
@@ -635,11 +667,11 @@ export const restoreBackorder = async (req, res, next) => {
       const body = `
         <p>Hi ${customerName},</p>
         <p>Good news! An item that was previously <strong>out of stock</strong> in your booking is now available again:</p>
-        <table style="border-collapse: collapse; margin: 12px 0;">
+        <!--email-details--><table style="border-collapse: collapse; margin: 12px 0;">
           <tr><td style="padding: 4px 12px; color: #777;">SKU Code</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.skuCode}</td></tr>
           <tr><td style="padding: 4px 12px; color: #777;">Quantity</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.quantity}</td></tr>
           <tr><td style="padding: 4px 12px; color: #777;">Reference</td><td style="padding: 4px 12px; font-weight: bold;">${reservation.reservationId}</td></tr>
-        </table>
+        </table><!--/email-details-->
         <p>It has been moved back to your <strong>selection list</strong>. Please log in to your dashboard and <strong>confirm this booking</strong> to secure the stock. Note this selection will expire in 7 days if not confirmed.</p>
         <p>Thank you.</p>
       `;
@@ -648,6 +680,11 @@ export const restoreBackorder = async (req, res, next) => {
       // this one was going out with no Cc at all.
       sendEmail(customer.email, subject, body, {
         cc: [...(customer.bookingCcEmails || []), ...COMPANY_CC],
+        emailKey: 'indent.backInStock',
+        context: {
+          customerName, customerEmail: customer.email, company: customer.company || '',
+          skuCode: reservation.skuCode, quantity: reservation.quantity, reference: reservation.reservationId,
+        },
       }).catch((e) =>
         console.error('[restoreBackorder] email error', e)
       );
@@ -927,6 +964,14 @@ export const cancelReservation = async (req, res, next) => {
         title: 'Indent Cancelled',
         message: `${req.user.company || req.user.user || req.user.email} cancelled indent line ${reservation.skuCode} x${reservation.quantity} (${reservation.indentNumber || reservation.reservationId}).`,
         type: 'reservation',
+      });
+    }
+
+    // The last open line of an indent-only booking ends the booking itself.
+    if (isIndent) {
+      await announceIndentOnlyBookingEnd({
+        indentNumber: reservation.indentNumber,
+        reason: `Cancelled by ${byName}`,
       });
     }
 

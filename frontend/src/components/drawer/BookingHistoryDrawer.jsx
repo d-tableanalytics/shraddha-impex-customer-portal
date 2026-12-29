@@ -361,7 +361,13 @@ const ActivityLog = ({ events }) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const BookingHistoryDrawer = () => {
+/**
+ * @param {Function} [onOpenBooking] (row) Opens the booking. The desk passes its
+ *        navigation: a booking is a page of its own, so selecting it in the
+ *        store alone opened nothing from the list. Without it (the booking's own
+ *        page) the row is selected, as before.
+ */
+export const BookingHistoryDrawer = ({ onOpenBooking } = {}) => {
   const historyFor = useSalesStore((s) => s.historyFor);
   const closeHistory = useSalesStore((s) => s.closeHistory);
   const select = useSalesStore((s) => s.select);
@@ -378,7 +384,8 @@ export const BookingHistoryDrawer = () => {
   const openBooking = () => {
     const row = historyFor;
     closeHistory();
-    select(row);
+    if (onOpenBooking) onOpenBooking(row);
+    else select(row);
   };
 
   return (

@@ -54,6 +54,9 @@ export const PERMISSIONS = {
   // assign to a specific indent, or move an allocation to another indent.
   ASSIGN_INDENT_STOCK: 'assign_indent_stock',
   TRANSFER_STOCK: 'transfer_stock',                     // (M7) inter-location transfers
+  // Draw, modify or cancel a partial picklist against a Tata customer's
+  // booking — see modules/sales/partialPicklist.service.js.
+  GENERATE_PARTIAL_PICKLIST: 'generate_partial_picklist',
 };
 
 /**
@@ -95,6 +98,8 @@ export const LEGACY_ROLE_PERMISSIONS = {
     // Sales needs to know what can be sold — availability only, never the
     // ledger, costs or adjustments.
     PERMISSIONS.VIEW_INVENTORY,
+    // Tata bookings: draw, modify or cancel a partial picklist.
+    PERMISSIONS.GENERATE_PARTIAL_PICKLIST,
   ],
   'Inventory Manager': [
     PERMISSIONS.VIEW_INVENTORY,

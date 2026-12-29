@@ -84,6 +84,7 @@ export const CELL_KEYS = {
   "sales.bookings": { view: ["view_all_bookings"], create: ["create_order"], edit: ["edit_booking_pre_po"], delete: ["override_po_lock"], approve: ["raise_po"] },
   "sales.post_po_amendment": { edit: ["amend_booking_post_po"] },
   "sales.pricing": { view: ["view_pricing"], edit: ["set_booking_pricing", "manage_pricing", "raise_po"] },
+  "sales.tata_partial_picklist": { edit: ["generate_partial_picklist"] },
   "inventory.dashboard": { view: ["view_inventory_dashboard"] },
   "inventory.master": { view: ["view_inventory"], create: ["manage_inventory_master"], edit: ["manage_inventory_master"], delete: ["delete_sku"] },
   "inventory.health": { view: ["view_inventory_health"] },
@@ -106,6 +107,7 @@ export const CELL_KEYS = {
   "administration.overview": { view: ["view_admin_overview", "view_users", "view_roles", "manage_users", "manage_roles"] },
   "administration.customers": { view: ["view_customer_users", "manage_customer_users", "manage_users"], create: ["create_customer_users", "manage_customer_users", "manage_users"], edit: ["edit_customer_users", "manage_customer_users", "manage_users"], delete: ["delete_customer_users", "manage_users"] },
   "administration.users": { view: ["view_users", "manage_users"], create: ["create_users"], edit: ["edit_users"], delete: ["delete_users"] },
+  "administration.email_settings": { view: ["view_email_settings"], edit: ["manage_email_settings"] },
 };
 
 /** The keys behind one cell's action, or null when this bundle does not know the cell. */

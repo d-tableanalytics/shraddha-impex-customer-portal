@@ -50,6 +50,13 @@ export const EVENTS = {
    * import `server.js`. The bridge in server.js turns it into a broadcast.
    */
   INDENT_CONVERTED: 'indent.converted',
+  /*
+   * Product.prices changed for some SKUs (Inventory Master's pricing dialog or
+   * the SKU Pricing import), announced only after the write committed. Carries
+   * SKU codes and brands, never amounts: the payload reaches browsers, and the
+   * tiers are commercially sensitive. The bridge in server.js broadcasts it.
+   */
+  PRICES_UPDATED: 'prices.updated',
   // Module M4 — a full projection rebuild finished.
   PROJECTION_REBUILT: 'projection.rebuilt',
   // Emitted BY the alert engine, consumed by the socket bridge in server.js.

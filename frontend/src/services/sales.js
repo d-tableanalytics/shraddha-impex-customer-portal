@@ -16,6 +16,21 @@ export const salesApi = {
   },
 
   /**
+   * Every partial-dispatch (Tata) booking and its picklists, read-only:
+   * `{ bookings, picklists, meta: { overdue, dueToday, dueThisWeek, ... } }`.
+   * Filters: state ('open'|'completed'|'all'), status (a picklist stage or
+   * 'open'), from / to ('YYYY-MM-DD', requested dispatch date), overdue, search.
+   */
+  getTataDispatches: async (filters = {}, { signal } = {}) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== "" && v !== false) params.set(k, v === true ? "1" : String(v));
+    }
+    const res = await api.get(`/sales/tata-dispatches?${params.toString()}`, { signal });
+    return res.data.data;
+  },
+
+  /**
    * The booking's whole journey (read-only): `{ booking, lines, indents, events }`
    * — created, indent raised, stock allocated, PO raised, status changes and
    * every later update, each with where it was raised from and by whom.
@@ -26,11 +41,45 @@ export const salesApi = {
   },
 
   /**
+   * The picklist, DECIDED BY THE SERVER.
+   *
+   * It refuses a booking with no PO, one that has been cancelled, and one that
+   * expired at its seven-day deadline — so the drawer asks before it opens the
+   * preview rather than relying on its own disabled button. The three
+   * refusals answer 409 with the sentence to show; anything else is a real
+   * error and is rethrown.
+   *
+   * Read-only: asking writes nothing and moves no stock, so a retry is free.
+   */
+  getPicklist: async (orderId) => {
+    const res = await api.get(`/sales/bookings/${encodeURIComponent(orderId)}/picklist`);
+    return res.data.data;
+  },
+
+  /**
    * MSIL Supply Date for a booking: 'YYYY-MM-DD', or null to clear it. The
    * server re-checks the booking's waiting indents against the new date.
    */
   setSupplyDate: async (orderId, supplyDate) => {
     const res = await api.put(`/sales/bookings/${encodeURIComponent(orderId)}/supply-date`, { supplyDate });
+    return res.data.data;
+  },
+
+  /** MSIL picklist access requests for a booking, newest first. */
+  getPicklistRequests: async (orderId) => {
+    const res = await api.get(`/sales/bookings/${encodeURIComponent(orderId)}/picklist-requests`);
+    return res.data.data || [];
+  },
+
+  /**
+   * Decide one SKU of a picklist access request:
+   * `{ decision: 'approve', accessUntil: 'YYYY-MM-DD' }` or `{ decision: 'reject', reason }`.
+   */
+  decidePicklistLine: async (requestId, skuCode, body) => {
+    const res = await api.post(
+      `/sales/picklist-requests/${encodeURIComponent(requestId)}/lines/${encodeURIComponent(skuCode)}/decision`,
+      body,
+    );
     return res.data.data;
   },
 

@@ -139,7 +139,17 @@ const userSchema = new mongoose.Schema({
   // the enum so accounts written under them still validate on save — every
   // rule that reads this field asks whether it is 'MSIL', never which of the
   // other three it is (see utils/moq.js).
-  customerCategory: { type: String, enum: ['MSIL', 'Customer', 'Regular Customer', 'Non-MSIL'], default: 'Customer' },
+  //
+  // 'TATA' is the third customer type (added for the Tata basic-flow booking
+  // workflow — see utils/tataCustomer.js and modules/sales/partialPicklist
+  // .service.js). Like MSIL it is its own category rather than a flag, so it
+  // is mutually exclusive with MSIL and ordinary rules that ask "is this MSIL"
+  // keep answering no for a Tata account, exactly as they do for 'Customer'.
+  customerCategory: {
+    type: String,
+    enum: ['MSIL', 'Customer', 'Regular Customer', 'Non-MSIL', 'TATA'],
+    default: 'Customer',
+  },
 
   // ── Customer master details ─────────────────────────────────────────────
   // Captured once, when the account is created, and NEVER editable afterwards.

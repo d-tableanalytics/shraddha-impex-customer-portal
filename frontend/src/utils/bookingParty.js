@@ -36,11 +36,24 @@ export const companyNameOf = (booking) =>
 export const siTeamOf = (booking) => booking?.createdBy?.name || null;
 
 /**
- * The Shop No. to show: the one stamped on the booking, else the customer's
- * profile — the same fallback the pick list uses. The server's search matches
- * both, so whatever is shown can be searched for.
+ * The customer's Shop No. for a booking — the column the Sales Desk, Booking
+ * History and Indent History all show, and the field all three search.
+ *
+ * The booking's OWN snapshot leads; the live master record is the fallback.
+ * That order is not a coin toss — it is exactly what `customerExportRow()` in
+ * utils/historyExportColumns.js already applies, and a screen must not
+ * disagree with the sheet exported from it. A booking carries its own stamp of
+ * the shop (backend/utils/bookingFields.js stamps it at creation and the desk
+ * re-stamps it when the PO is raised), and a raised PO may legitimately quote
+ * a shop the customer has since moved on from. Rows with no stamp — every
+ * indent, and bookings made before the field existed — fall through to the
+ * profile, so nothing shows a blank it does not have to.
+ *
+ * Reads `shopNumber` off whatever built the row: the desk's shaped booking, a
+ * mapped order, or an indent group (which sets it from the profile itself).
  */
-export const shopNoOf = (booking) => booking?.shopNumber || booking?.customerProfile?.shopNumber || null;
+export const shopNumberOf = (booking) =>
+  booking?.shopNumber || booking?.customerProfile?.shopNumber || null;
 
 /** "Sales Person A (Sales)" for a tooltip; null for the customer's own booking. */
 export const siTeamLabelOf = (booking) => {
@@ -89,5 +102,6 @@ export const bookingDetailsFromCustomer = (c) => ({
 });
 
 export default {
-  customerNameOf, companyNameOf, siTeamOf, shopNoOf, siTeamLabelOf, bookingOwnerOf, bookingDetailsFromCustomer,
+  customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNumberOf,
+  bookingOwnerOf, bookingDetailsFromCustomer,
 };

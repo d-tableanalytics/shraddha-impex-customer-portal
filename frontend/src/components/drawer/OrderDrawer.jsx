@@ -64,7 +64,6 @@ const Fact = ({ icon: Icon, tone = "blue", label, value, hint, children }) => (
 );
 
 
-import { motion, AnimatePresence } from "framer-motion";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
 import { useUserStore } from "../../store/userStore";
 import { useBusyAction } from "../../hooks/useBusyAction";
@@ -85,10 +84,24 @@ import toast from "react-hot-toast";
 import { PicklistPreview } from "../pricing/PicklistPreview";
 import { picklistFromCustomerOrder, allocationPicklistFromCustomerOrder } from "../../utils/picklistDocument";
 import { AllocationsSection } from "./AllocationsSection";
+import {
+  usePicklistAccess, isPicklistLocked, orderWithSkus, batchWithSkus, PicklistAccessModal,
+  skusOfOrder, skusOfBatch,
+} from "./PicklistAccess";
+import { followsPartialDispatch } from "../../utils/tataDispatch";
 import { stageLabel, AMENDABLE_STATUSES } from "../../constants/bookingLifecycle";
 import { formatDisplayDate } from "../../utils/dateValue";
+import { DetailSurface, DetailPanel } from "./DetailSurface";
 
-export const OrderDrawer = () => {
+/**
+ * @param {object}   [props]
+ * @param {boolean}  [props.asPage]  Render as the booking's own page rather
+ *        than a side panel. The BODY is identical either way — see
+ *        DetailSurface for why there is no second implementation.
+ * @param {Function} [props.onClose] What "done here" means: navigating back to
+ *        Booking History on a page, clearing the selection in a drawer.
+ */
+export const OrderDrawer = ({ asPage = false, onClose }) => {
   const {
     selectedOrder,
     setSelectedOrder,
@@ -108,7 +121,8 @@ export const OrderDrawer = () => {
     refreshSelected,
   } = useOrderHistoryStore();
   const { user } = useUserStore();
-  const { pendingItems, fetchPendingReservations, ensurePendingReservations } = useCartStore();
+  const dismiss = onClose || (() => setSelectedOrder(null));
+  const { pendingItems, pendingLoaded, fetchPendingReservations, ensurePendingReservations } = useCartStore();
   const showMsilCode = useShowMsilCode();
   // This drawer is also the customer's own order-history view, so the box
   // number is limited to the desk that acts on the booking.
@@ -220,6 +234,19 @@ export const OrderDrawer = () => {
   });
   const isStaff = hasPermission(user, PERMISSIONS.VIEW_ALL_BOOKINGS);
 
+  /*
+   * MSIL picklist access (backend/utils/picklistAccess.js). After the booking's
+   * Supply Date the customer sees only the SKUs an admin approved; asking is
+   * the popup. Staff are never restricted, so it is not even fetched for them,
+   * and every other booking answers `applies: false` and is untouched.
+   */
+  const { access: picklistAccess, setAccess: setPicklistAccess, refresh: refreshPicklistAccess } =
+    usePicklistAccess(selectedOrder?.orderNumber, { enabled: Boolean(selectedOrder) && !isStaff });
+  const picklistLocked = isPicklistLocked(picklistAccess);
+  const approvedSkus = picklistAccess?.approvedSkus || [];
+  // What the popup's "View picklist" opens: the PO preview or one allocation.
+  const [accessPrompt, setAccessPrompt] = useState(null);
+
   // Only this booking's history — the store holds one booking's at a time and
   // a stale one would put the wrong badge on the wrong order.
   const qtyHistory =
@@ -274,6 +301,29 @@ export const OrderDrawer = () => {
   const timeline = timelines[selectedOrder?.orderNumber] || [];
 
   if (!selectedOrder) return null;
+
+  // Open a picklist (the PO preview, or one allocation's), through the MSIL
+  // access check when the Supply Date has passed: straight to the document if
+  // every SKU on it is approved, otherwise the request popup.
+  const showPicklistFor = (target, approved = approvedSkus, locked = picklistLocked) => {
+    if (target.kind === "po") { setShowPicklist(true); return; }
+    setAllocationDoc(allocationPicklistFromCustomerOrder(
+      selectedOrder, locked ? batchWithSkus(target.batch, approved) : target.batch,
+    ));
+  };
+  const openPicklist = async (target) => {
+    if (!picklistAccess?.applies) { showPicklistFor(target); return; }
+    // Re-read: the Supply Date or an approval may have run out since the drawer opened.
+    const latest = (await refreshPicklistAccess()) || picklistAccess;
+    if (!isPicklistLocked(latest)) { showPicklistFor(target, [], false); return; }
+    const onPaper = target.kind === "po" ? skusOfOrder(selectedOrder) : skusOfBatch(target.batch);
+    const approved = latest.approvedSkus || [];
+    if (onPaper.length && onPaper.every((sku) => approved.includes(sku))) {
+      showPicklistFor(target, approved, true);
+      return;
+    }
+    setAccessPrompt(target);
+  };
 
   const handleSaveQuantities = async () => {
     const invalid = lineItems.find((item) => !Number.isInteger(qtyOf(item)) || qtyOf(item) < 1);
@@ -386,23 +436,8 @@ export const OrderDrawer = () => {
   }, { error: "PDF download failed" });
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex justify-end">
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setSelectedOrder(null)}
-          className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm cursor-pointer"
-        />
-
-        <motion.div
-          initial={{ x: "100%" }}
-          animate={{ x: 0 }}
-          exit={{ x: "100%" }}
-          transition={{ type: "spring", damping: 25, stiffness: 200 }}
-          className="relative w-full h-full bg-slate-50 flex flex-col z-10 overflow-hidden"
-        >
+    <DetailSurface asPage={asPage} onClose={dismiss}>
+        <DetailPanel asPage={asPage}>
           {/* Header. Two tiers: the booking's identity and its actions on the
               first row, its state on the second. Everything used to share one
               row — title, up to four badges and four buttons — which squeezed
@@ -433,7 +468,7 @@ export const OrderDrawer = () => {
                     variant="outline"
                     size="sm"
                     className="hidden sm:flex"
-                    onClick={() => setShowPicklist(true)}
+                    onClick={() => openPicklist({ kind: "po" })}
                   >
                     <Receipt size={16} className="mr-2" /> PO Preview
                   </ERPButton>
@@ -444,12 +479,17 @@ export const OrderDrawer = () => {
                 <ERPButton variant="outline" size="sm" className="hidden sm:flex" onClick={handlePDF} loading={isExporting("pdf")}>
                   {!isExporting("pdf") && <Download size={16} className="mr-2" />} PDF
                 </ERPButton>
-                <button
-                  onClick={() => setSelectedOrder(null)}
-                  className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-                >
-                  <X size={24} />
-                </button>
+                {/* A page has a Back control above it; a second dismiss inside
+                    the card would be a third way out of a screen that is not
+                    covering anything. */}
+                {!asPage && (
+                  <button
+                    onClick={dismiss}
+                    className="p-2 ml-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
+                  >
+                    <X size={24} />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -901,12 +941,38 @@ export const OrderDrawer = () => {
                 </div>
 
                 {/* Stock that arrived later against this booking's indent, each
-                    receipt with its own status and pick list. */}
+                    receipt with its own status and pick list — and, for a Tata
+                    customer's booking, its partial dispatches: what has gone,
+                    what remains, and each picklist's own date and status. */}
                 <AllocationsSection
                   lines={(selectedOrder.lineItems || []).map((l) => ({ ...l, lineId: l.id }))}
+                  orderId={selectedOrder.orderNumber ?? selectedOrder.orderId}
+                  // The signed-in customer's own category (a staff reader is
+                  // never TATA, so for them only a live picklist counts).
+                  partialDispatch={followsPartialDispatch(user, selectedOrder.lineItems || [])}
+                  showBeforePicklists={poRaised}
+                  // The live open indent, once loaded; until then each line's
+                  // own pendingQty stands in.
+                  indentBySku={pendingLoaded
+                    ? bookingIndents
+                      .filter((p) => !["Cancelled", "Expired"].includes(p.status))
+                      .reduce((m, p) => ({ ...m, [p.product.code]: (m[p.product.code] || 0) + (p.pendingQuantity || 0) }), {})
+                    : undefined}
+                  // SKUs booked entirely on the indent have no line of their
+                  // own; the Original Booking table lists them from the indent
+                  // so it shows the whole booking and everything still to come.
+                  indentOnlyLines={pendingLoaded
+                    ? Object.values(bookingIndents
+                      .filter((p) => !["Cancelled", "Expired"].includes(p.status) && (p.pendingQuantity || 0) > 0
+                        && !(selectedOrder.lineItems || []).some((l) => l.skuCode === p.product.code))
+                      .reduce((m, p) => ({
+                        ...m,
+                        [p.product.code]: { skuCode: p.product.code, quantity: (m[p.product.code]?.quantity || 0) + p.pendingQuantity },
+                      }), {}))
+                    : undefined}
                   // Allocation stages are moved on the Sales Desk; here they are only shown.
                   onViewPicklist={picklistFromCustomerOrder(selectedOrder)
-                    ? (batch) => setAllocationDoc(allocationPicklistFromCustomerOrder(selectedOrder, batch))
+                    ? (batch) => openPicklist({ kind: "batch", batch })
                     : undefined}
                 />
 
@@ -1204,7 +1270,7 @@ export const OrderDrawer = () => {
               </div>
             </div>
           )}
-        </motion.div>
+        </DetailPanel>
 
         {/* The purchase order document. Built from what the server sent, so an
             unpriced PO — or one this reader is not entitled to see the rate on
@@ -1221,9 +1287,29 @@ export const OrderDrawer = () => {
           />
         )}
 
+        {/* After an MSIL booking's Supply Date: ask the desk for access. */}
+        <PicklistAccessModal
+          isOpen={Boolean(accessPrompt)}
+          onClose={() => setAccessPrompt(null)}
+          orderNumber={selectedOrder.orderNumber}
+          access={picklistAccess}
+          onAccessChange={setPicklistAccess}
+          viewableCount={accessPrompt
+            ? (accessPrompt.kind === "po" ? skusOfOrder(selectedOrder) : skusOfBatch(accessPrompt.batch))
+              .filter((sku) => approvedSkus.includes(sku)).length
+            : 0}
+          onViewApproved={() => {
+            const target = accessPrompt;
+            setAccessPrompt(null);
+            showPicklistFor(target);
+          }}
+        />
+
         {showPicklist && (
           <PicklistPreview
-            doc={picklistFromCustomerOrder(selectedOrder)}
+            doc={picklistFromCustomerOrder(
+              picklistLocked ? orderWithSkus(selectedOrder, approvedSkus) : selectedOrder,
+            )}
             onClose={() => setShowPicklist(false)}
             onDownload={async (docModel) => {
               const { downloadPicklistPdf } = await import("../../utils/picklistPdf");
@@ -1231,7 +1317,6 @@ export const OrderDrawer = () => {
             }}
           />
         )}
-      </div>
-    </AnimatePresence>
+    </DetailSurface>
   );
 };

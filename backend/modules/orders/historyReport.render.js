@@ -377,7 +377,7 @@ export const buildHistoryEmail = (report, attachments = []) => {
          ${s.bookings ? `${nf(s.bookingsWithPo)} of the bookings have a PO raised.` : ''}
        </p>`;
 
-  return `
+  return `<!--email-details-->
     <h3 style="margin:0 0 4px;color:#1a5b9e;">Weekly Booking &amp; Indent History — ${report.period.title}</h3>
     <p style="margin:0 0 14px;font-size:12px;color:#64748b;">
       ${report.period.days} day(s) to ${report.period.toLabel} ·
@@ -404,7 +404,7 @@ export const buildHistoryEmail = (report, attachments = []) => {
     </p>
     <p style="margin:0;font-size:11px;color:#94a3b8;">
       Records are included by creation date, so each booking and indent appears in exactly one weekly report.
-    </p>
+    </p><!--/email-details-->
   `;
 };
 

@@ -20,9 +20,13 @@ import {
 } from './pricing.service.js';
 import { PRICE_TYPES, normalisePriceType } from '../../config/pricing.js';
 import {
-  findProductBySku, reserveStock, releaseStock, consumeStock,
+  findProductBySku, reserveStock, releaseStock,
   adjustReservedQty, adjustConsumedQty,
 } from '../../utils/stockLedger.js';
+// The one rule for how a quantity change is split between stock and an indent.
+import { allocateLineChange } from '../../utils/bookingAllocation.js';
+// The floor under every reduction: units that have already shipped.
+import { shippedQtyOf, shippedFloorError } from '../../utils/shippedQuantity.js';
 import { recordAudit } from '../../utils/auditLog.js';
 import { brandOfProduct } from '../../utils/brandAccess.js';
 import { attachCustomerDetails } from '../../utils/customerContact.js';
@@ -35,6 +39,7 @@ import {
   QTY_EDIT_ACTIONS, buildBookingJourney, journeyTablesHtml,
   openIndentBySku, openIndentsByOrder, openIndentLinesFor, awaitingDecisionByOrder,
 } from '../../utils/bookingJourney.js';
+import { buildPicklist, picklistBlockedBecause } from './picklist.service.js';
 import { runInTransaction } from '../../utils/transaction.js';
 import { updateIndentLine, deleteIndentLine } from './indentEdit.service.js';
 import { defaultDispatchDate } from '../../utils/dispatchDate.js';
@@ -45,7 +50,34 @@ import {
 import { reorderLines, updateDetails } from './bookingEdit.service.js';
 import { FieldValidationError } from '../../utils/bookingFields.js';
 import { setSupplyDate, convertIndent, cancelIndent } from './msilSupply.service.js';
+import { requestsForBooking, decideLine, pendingByOrder } from './picklistAccess.service.js';
 import { getBookingHistory as readBookingHistory } from './bookingHistory.service.js';
+import { listTataDispatches } from './tataDispatches.service.js';
+import { baseDispatchQty, liveDispatches } from '../../utils/dispatchBatches.js';
+
+/**
+ * GET /sales/tata-dispatches?state=&status=&from=&to=&overdue=1&search=
+ *
+ * Every Tata booking's partial-dispatch position, and its picklists, for the
+ * desk's Tata Dispatches tab. See tataDispatches.service.js.
+ */
+export const getTataDispatches = async (req, res, next) => {
+  try {
+    const q = req.query || {};
+    const state = ['open', 'completed', 'all'].includes(q.state) ? q.state : 'open';
+    const data = await listTataDispatches({
+      state,
+      status: String(q.status || '').trim(),
+      from: String(q.from || '').trim(),
+      to: String(q.to || '').trim(),
+      overdue: ['1', 'true', 'yes'].includes(String(q.overdue || '').toLowerCase()),
+      search: String(q.search || '').trim().slice(0, 100),
+    });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * Sales desk: review confirmed bookings, amend them while the PO is pending,
@@ -150,7 +182,7 @@ const bookingMoq = async (req, rows) => {
  * numbering, not a picking instruction, and the desk reconciles on the current
  * one. See utils/msilResolver.js.
  */
-const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, msilCodes = null } = {}) => {
+const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, msilCodes = null, productNames = null } = {}) => {
   const indentBySku = await openIndentBySku(rows[0]?.orderId);
 
   /**
@@ -179,13 +211,14 @@ const shapedWithValue = async (rows, req, { includePricing, boxNumbers = null, m
       : indentRaw.lines,
   };
 
-  const facts = (boxNumbers && msilCodes) ? null : await currentProductFacts(rows);
+  const facts = (boxNumbers && msilCodes && productNames) ? null : await currentProductFacts(rows);
 
   return shapeBooking(rows, boxNumbers ?? facts.boxNumbers, {
     includePricing,
     indentBySku,
     indent,
     msilCodes: msilCodes ?? facts.msilCodes,
+    productNames: productNames ?? facts.productNames,
     moq: await bookingMoq(req, rows),
     value: includePricing ? await valueBooking({ rows, indentBySku }) : null,
   });
@@ -295,7 +328,7 @@ const buildPoRaisedEmail = ({
        <strong>PO No. ${esc(poNumber)}</strong> has been raised against it, and
        all further updates will refer to this purchase order.</p>
 
-    <div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
+    <!--email-details--><div style="margin: 18px 0; padding: 14px 18px; background: #f0f6ff; border: 1px solid #cfe0f7; border-radius: 4px;">
       <div style="font-size: 11px; color: #5a7ca8; text-transform: uppercase; letter-spacing: 0.5px;">Purchase Order No.</div>
       <div style="font-size: 22px; font-weight: bold; color: #1a5b9e; font-family: monospace;">${esc(poNumber)}</div>
       <div style="margin-top: 10px; font-size: 11px; color: #5a7ca8; letter-spacing: 0.3px;">
@@ -340,7 +373,7 @@ const buildPoRaisedEmail = ({
            The same schedule is attached as ${attachmentNames.map((n) => esc(n)).join(' and ')},
            so you can file it or share it with your team.
          </p>`
-      : ''}
+      : ''}<!--/email-details-->
 
     <p>Thank you for your business.</p>
   `;
@@ -361,12 +394,12 @@ const buildQuantityAmendedEmail = ({ customerName, orderId, editorName, journeyH
        <strong style="font-family: monospace;">${esc(orderId)}</strong>
        have been updated by our team${editorName ? ` (${esc(editorName)})` : ''}.</p>
 
-    <div style="margin: 18px 0; padding: 12px 16px; background: #fff8ec; border: 1px solid #f2d9a8; border-radius: 4px; font-size: 13px; color: #7a5b1e;">
+    <!--email-details--><div style="margin: 18px 0; padding: 12px 16px; background: #fff8ec; border: 1px solid #f2d9a8; border-radius: 4px; font-size: 13px; color: #7a5b1e;">
       The <strong>Change</strong> column in the table below shows exactly what was
       adjusted and by how much. Everything else on your booking is unchanged.
     </div>
 
-    ${journeyHtml}
+    ${journeyHtml}<!--/email-details-->
 
     <p style="font-size: 13px; color: #666;">
       No purchase order has been raised yet — you will receive a separate mail
@@ -388,11 +421,11 @@ const buildQuantityAmendedEmail = ({ customerName, orderId, editorName, journeyH
  *                 — a desk searching either id finds the booking.
  *   SKU           on the reservation already.
  *   PO number     likewise, once one is raised against the indent.
- *   Customer /    neither the company nor the customer name is stamped on a
- *   Company       reservation, so these can only be matched through the user
- *   SI Team       ids the caller already looked up. That one list covers the
- *                 customer (`customerId`) and the staff member who placed it
- *                 (`reservedBy`), which is the SI Team column.
+ *   Customer /    neither the company, the customer name nor the shop number
+ *   Company /     is stamped on a reservation, so these can only be matched
+ *   Shop No. /    through the user ids the caller already looked up. That one
+ *   SI Team       list covers the customer (`customerId`) and the staff member
+ *                 who placed it (`reservedBy`), which is the SI Team column.
  *
  * Null when there is no search, so the caller asks for everything.
  */
@@ -415,7 +448,9 @@ const standaloneSearch = (term, matchedUserIds = []) => {
 /**
  * GET /api/v1/sales/bookings?status=pending|generated|all&search=
  * Bookings grouped by orderId. Defaults to those still awaiting a PO.
- * `search` matches booking id, SKU, PO number, company or customer name.
+ * `search` matches booking id, SKU, PO number, company, customer name or
+ * shop number. Every one of them is a case-insensitive CONTAINS match, so an
+ * exact shop number and a fragment of one both find the booking.
  */
 export const getBookings = async (req, res, next) => {
   try {
@@ -437,14 +472,20 @@ export const getBookings = async (req, res, next) => {
      * bookings joined by `user`. The profile's company rides along because
      * the Company Name column prefers it over the booking's stamped copy.
      *
+     * THE SHOP NUMBER IS HERE FOR A DIFFERENT REASON. It IS stamped on the
+     * booking rows (matched directly below), but only on rows created once the
+     * customer had one on file: an older booking, and every standalone indent,
+     * carries nothing, while the Shop No. column still shows a value because
+     * it falls back to the master record (shopNumberOf on the desk). Matching
+     * the master record here is what makes the search find the rows the column
+     * is showing, rather than the subset that happens to be stamped.
+     *
      * Looked up ONCE and used twice — the order-backed bookings below and the
      * standalone ones, which have no stamped company or customer name of their
      * own and can only be matched through this list.
      */
     const matchedUserIds = term
       ? (await User.find(
-        // shopNumber: the desk's Shop No. column falls back to the customer's
-        // profile, so a booking with none stamped is still found by it.
         { $or: [{ customerName: term }, { user: term }, { company: term }, { shopNumber: term }] },
         '_id',
       ).lean()).map((c) => c._id)
@@ -455,7 +496,8 @@ export const getBookings = async (req, res, next) => {
         { skuCode: term },
         { company: term },
         { poNumber: term },
-        // The Shop No. stamped on the booking.
+        // The booking's OWN stamp of the shop, which is what the column shows
+        // first. The master-record match above covers the rows that have none.
         { shopNumber: term },
         // The SI Team column: the staff member who placed the booking.
         { createdByName: term },
@@ -472,7 +514,7 @@ export const getBookings = async (req, res, next) => {
     }
 
     // One lookup for every row on the screen, not one per booking.
-    const { boxNumbers, msilCodes } = await currentProductFacts(rows);
+    const { boxNumbers, msilCodes, productNames } = await currentProductFacts(rows);
     const all = await attachCustomerDetails(
       // One indent query for the whole page rather than one per booking - see
       // openIndentsByOrder.
@@ -480,6 +522,7 @@ export const getBookings = async (req, res, next) => {
         const groups = [...byBooking.values()];
         const indents = await openIndentsByOrder(groups.map((g) => g[0]?.orderId));
         const held = await awaitingDecisionByOrder(groups.map((g) => g[0]?.orderId));
+        const picklistPending = await pendingByOrder(groups.map((g) => g[0]?.orderId));
         // Sequential rather than Promise.all: valueBooking only queries for a
         // booking that has an indent SKU its own rows cannot rate, so most
         // iterations touch no database at all.
@@ -489,12 +532,15 @@ export const getBookings = async (req, res, next) => {
           shaped.push({
             ...shapeBooking(b, boxNumbers, {
               msilCodes,
+              productNames,
               includePricing: mayPrice(req.user),
               indentBySku,
               value: mayPrice(req.user) ? await valueBooking({ rows: b, indentBySku }) : null,
             }),
             // MSIL indent lines waiting for Convert / Cancel (utils/msilSupply.js).
             awaitingDecision: held.get(String(b[0]?.orderId)) || 0,
+            // MSIL SKUs whose picklist access request waits for the desk.
+            picklistRequests: picklistPending.get(String(b[0]?.orderId)) || 0,
           });
         }
         return shaped;
@@ -538,34 +584,47 @@ export const getBookings = async (req, res, next) => {
      * All Bookings still holds every one of them, and the row carries its own
      * "Expired — stock released" badge wherever it appears.
      */
+    const isExpired = (b) => Boolean(b.expiry?.expired);
     /**
-     * CANCELLED BY A PERSON is its own bucket too. It used to fall into
-     * Pending PO (or PO Generated, or Expired once a week old), so the desk
-     * could not tell a called-off booking from a live one. It stays in All
-     * Bookings and gets its own tab; it leaves the three action tabs.
+     * A CANCELLED BOOKING IS NOT A PENDING ONE EITHER.
+     *
+     * Exactly the argument made above for expiry, applied to the other way a
+     * booking ends. A cancelled booking is unlocked and not expired, so it
+     * passed the Pending PO test and sat in the queue of work the desk must
+     * do — wearing a "PO Pending" badge, inviting the one phone call nobody
+     * should make. Its stock has already gone back to the pool and `raisePo`
+     * refuses it, so there has never been anything to action.
+     *
+     * 'Expired' is here as well as 'Cancelled' because a STANDALONE booking
+     * takes its status from its indent and reports that word directly; an
+     * order-backed booking the 7-day job closed is stored 'Cancelled' and is
+     * caught by `isExpired` above.
+     *
+     * NOTHING IS HIDDEN: All Bookings still holds every one of them, every tab
+     * still counts out of the same set, and the row carries its own Cancelled
+     * badge wherever it appears.
      */
-    const isCancelled = (b) => Boolean(b.cancelled);
-    const isExpired = (b) => Boolean(b.expiry?.expired) && !isCancelled(b);
-    const isPending = (b) => !b.locked && !isExpired(b) && !isCancelled(b);
-    const isGenerated = (b) => b.locked && !isCancelled(b);
+    const isClosed = (b) => b.status === 'Cancelled' || b.status === 'Expired';
 
     const meta = {
       total: everything.length,
-      pendingPo: everything.filter(isPending).length,
-      generated: everything.filter(isGenerated).length,
+      pendingPo: everything.filter((b) => !b.locked && !isExpired(b) && !isClosed(b)).length,
+      generated: everything.filter((b) => b.locked).length,
       expired: everything.filter(isExpired).length,
-      cancelled: everything.filter(isCancelled).length,
       // How many of the above have nothing booked at all. Its own figure
       // because "requests we cannot fulfil yet" is a thing the desk works
-      // through, and it is invisible in the other two.
-      standaloneIndents: standalone.length,
+      // through, and it is invisible in the other two. A cancelled one is not
+      // a request anybody is waiting on, so it is not counted here.
+      standaloneIndents: standalone.filter((b) => !isClosed(b)).length,
+      // Bookings with an MSIL picklist access request waiting for a decision.
+      picklistRequests: everything.filter((b) => b.picklistRequests > 0).length,
     };
 
     let bookings = everything;
-    if (scope === 'pending') bookings = everything.filter(isPending);
-    else if (scope === 'generated') bookings = everything.filter(isGenerated);
+    if (scope === 'pending') bookings = everything.filter((b) => !b.locked && !isExpired(b) && !isClosed(b));
+    else if (scope === 'generated') bookings = everything.filter((b) => b.locked);
     else if (scope === 'expired') bookings = everything.filter(isExpired);
-    else if (scope === 'cancelled') bookings = everything.filter(isCancelled);
+    else if (scope === 'picklist-requests') bookings = everything.filter((b) => b.picklistRequests > 0);
 
     // Newest first; grouping above loses the sort order of the flat rows.
     bookings.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -612,6 +671,39 @@ export const getBookingDetail = async (req, res, next) => {
     const data = await bookingDetailPayload(req.params.orderId, req);
     if (!data) return res.status(404).json({ success: false, message: 'Booking not found.' });
     return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * GET /api/v1/sales/bookings/:orderId/picklist
+ *
+ * The picklist for a booking, or the reason it has none.
+ *
+ * READ-ONLY and idempotent: it projects the booking as it stands and writes
+ * nothing — no stock moves, no state changes, no stored document. Asking
+ * again after an amendment therefore returns the amended quantities, and a
+ * copy taken before one can never be re-served from the server.
+ *
+ * The three refusals (no PO yet, cancelled, expired) are enforced HERE and not
+ * only on the button that opens the preview. See picklist.service.js.
+ */
+export const getBookingPicklist = async (req, res, next) => {
+  try {
+    const { orderId } = req.params;
+    const rows = (await loadBooking(orderId)).map((r) => r.toObject());
+    const blocked = picklistBlockedBecause(rows);
+    if (blocked) {
+      const { status, ...body } = blocked;
+      return res.status(status).json({ success: false, ...body });
+    }
+    const indentBySku = await openIndentBySku(orderId);
+    const indent = [...indentBySku.values()].reduce((n, v) => n + (Number(v) || 0), 0);
+    return res.status(200).json({
+      success: true,
+      data: buildPicklist(rows, { indentQty: indent }),
+    });
   } catch (error) {
     return next(error);
   }
@@ -767,10 +859,11 @@ const runUpdateItems = async (req, session) => {
    * a second PO) keeps calling this function without the flag and so keeps
    * refusing Sales exactly as it did before.
    *
-   * `checkStatus` — dispatched, delivered and cancelled bookings are closed to
-   * EVERYONE, wildcard included. See AMENDABLE_STATUSES: once the goods have
-   * left the building, moving a quantity here would reserve or release stock
-   * against units nobody is going to pick.
+   * `checkStatus` — DELIVERED and cancelled bookings are closed to EVERYONE,
+   * wildcard included. See AMENDABLE_STATUSES. A dispatched booking is open to
+   * amendment (product decision 2026-12-11), bounded instead by the shipped
+   * floor below: its quantity may rise, and may fall only as far as the units
+   * that have not actually left the building.
    */
   assertBookingEditable(existing, req.user, { itemsOnly: true, checkStatus: true });
   /**
@@ -863,14 +956,22 @@ const runUpdateItems = async (req, session) => {
   // they hold, change its SKU or drop it — that would leave allocations
   // describing units the line no longer has.
   for (const row of live) {
+    // Plus booking-time units on a Ready-to-Dispatch picklist (those drawn
+    // from an inward allocation are already inside it).
     const held = (row.allocations || [])
       .filter((a) => a.status !== 'Cancelled')
-      .reduce((n, a) => n + (a.quantity || 0), 0);
+      .reduce((n, a) => n + (a.quantity || 0), 0)
+      + baseDispatchQty(row);
     if (!held) continue;
     const line = incoming.find((l) => l.id && String(l.id) === String(row._id));
     if (!line || String(line.skuCode).trim() !== row.skuCode || Number(line.quantity) < held) {
+      // A Tata partial picklist holds the line's units the same way (dispatched
+      // or scheduled), so the same floor applies — named for what it is.
+      const onPicklists = (row.allocations || []).some((a) => a.source === 'split' && a.status !== 'Cancelled')
+        || liveDispatches(row).length > 0;
       throw Object.assign(
-        new Error(`${row.skuCode} has ${held} unit(s) in inward allocations; it cannot be removed, re-coded or set below ${held}.`),
+        new Error(`${row.skuCode} has ${held} unit(s) ${onPicklists ? 'on picklists (dispatched or scheduled)' : 'in inward allocations'}; `
+          + `it cannot be removed, re-coded or set below ${held}.`),
         { status: 400 },
       );
     }
@@ -908,8 +1009,51 @@ const runUpdateItems = async (req, session) => {
   // ── removals ────────────────────────────────────────────────────────────
   for (const row of live) {
     if (keptIds.has(String(row._id))) continue;
-    const product = await findProductBySku(row.skuCode, session);
+    /**
+     * A LINE WHOSE GOODS HAVE SHIPPED CANNOT BE REMOVED.
+     *
+     * Removal releases the whole confirmed quantity, so on a dispatched line it
+     * is the same invention of stock the quantity floor below prevents — in its
+     * most complete form. Reduce the line to what shipped, or cancel the
+     * booking; both leave a record of what actually went out.
+     */
+    const shipped = shippedQtyOf(row);
+    if (shipped > 0) {
+      throw Object.assign(
+        new Error(`${shipped} unit(s) of ${row.skuCode} have already been dispatched, `
+          + 'so this line cannot be removed from the booking.'),
+        { status: 409 },
+      );
+    }
+    // Brand-qualified: the row says which brand it booked. See findProductBySku().
+    const product = await findProductBySku(row.skuCode, session, row.brand);
     if (product) await giveBack(product, row, row.confirmedQty || 0);
+    /**
+     * ── THE LINE'S INDENT GOES WITH THE LINE ──────────────────────────────
+     *
+     * Removing a line released its RESERVED units and left its open indent
+     * standing. An indent holds no stock, so nothing looked wrong in
+     * inventory — but `utils/bookingBifurcation.js` reads the LIVE
+     * reservation, so the booking went on reporting Pending Indent units for
+     * a SKU that is no longer on it. Procurement reads the same figure as
+     * real demand and buys against it.
+     *
+     * This is the identical orphan the SKU-swap branch below already closes,
+     * on the path that creates it just as easily. Called unconditionally, so
+     * a booking carrying an orphan from before this fix is cleaned up the
+     * next time its lines are saved; a filter that matches nothing is a no-op.
+     *
+     * NOT a stock movement: cancelling an indent releases nothing, because an
+     * indent was never holding anything. See §15 of the remediation brief —
+     * an audit event and an inventory movement are different things.
+     */
+    await setIndentShortfall(
+      { user: row.user, skuCode: row.skuCode, orderId: row.orderId },
+      product,
+      0,
+      session,
+      req,
+    );
     changes.push({ type: 'removed', skuCode: row.skuCode, fromQty: row.confirmedQty, toQty: 0 });
     await Order.deleteOne({ _id: row._id }, session ? { session } : {});
   }
@@ -934,7 +1078,9 @@ const runUpdateItems = async (req, session) => {
     const skuCode = String(line.skuCode).trim();
     const row = line.id ? byId.get(String(line.id)) : null;
 
-    const product = await findProductBySku(skuCode, session);
+    // An existing line names its brand; a newly added one has none to name,
+    // so it resolves as it always did. See findProductBySku().
+    const product = await findProductBySku(skuCode, session, row?.brand ?? null);
     if (!product) {
       throw Object.assign(new Error(`SKU ${skuCode} not found.`), { status: 400 });
     }
@@ -1069,54 +1215,102 @@ const runUpdateItems = async (req, session) => {
 
     if (oldSku === skuCode) {
       if (qty === oldTotal) continue; // untouched
-      if (isConsumed(row)) {
-        // Post-PO the units have left inventory; there is no reservation to
-        // split, so the confirmed part absorbs the whole change and a
-        // shortfall stays a hard refusal. The indent, if any, is untouched.
-        const targetConfirmed = Math.max(0, qty - oldPending);
-        const { ok } = await adjustConsumedQty(product, oldQty, targetConfirmed, session, ledgerCtx);
+
+      /**
+       * ── ONE ALLOCATION RULE, BEFORE AND AFTER THE PO ────────────────────
+       *
+       * `allocateLineChange` decides the split from the DIRECTION of the
+       * change: an increase is offered to the shelf and whatever is left over
+       * joins the indent; a decrease cancels indent units first and only then
+       * gives reserved units back. See utils/bookingAllocation.js for why the
+       * previous "recompute the split from scratch" arithmetic moved stock on
+       * a request that was meant to release it.
+       *
+       * The ONLY thing `stockState` decides here is which primitive carries
+       * the units: before the PO they are merely held (`adjustReservedQty`,
+       * available <-> booked); after it they have left inventory altogether
+       * (`adjustConsumedQty`, available and total together). The business rule
+       * on top is identical, which is what makes a post-PO amendment behave
+       * the way the desk already expects a pre-PO one to.
+       */
+      const available = Math.max(0, product.availableForSale);
+      const plan = allocateLineChange({
+        previousConfirmed: oldQty,
+        previousIndent: oldPending,
+        newTotal: qty,
+        available,
+      });
+      fulfilledQty = plan.confirmed;
+      const indentQty = plan.indent;
+
+      /**
+       * ── GOODS THAT HAVE GONE CANNOT COME BACK ───────────────────────────
+       *
+       * Reducing a consumed line calls adjustConsumedQty, which raises
+       * availableForSale AND totalAvailableQuantity: the units are treated as
+       * never having left. For units still in the warehouse that is right. For
+       * units a courier collected last week it is inventory invented out of
+       * nothing, and nothing downstream would notice until a stock count.
+       *
+       * The line already knows: its own status covers the base quantity, and
+       * each allocation carries the status of its own dispatch. See
+       * utils/shippedQuantity.js — no new field was needed, only the reading.
+       *
+       * Refused, not clamped. Silently booking 12 when the desk asked for 5
+       * would leave them believing the amendment went through as typed.
+       */
+      const floorError = shippedFloorError(row, fulfilledQty);
+      if (floorError) throw Object.assign(new Error(floorError), { status: 409 });
+
+      if (fulfilledQty !== oldQty) {
+        const { ok } = isConsumed(row)
+          ? await adjustConsumedQty(product, oldQty, fulfilledQty, session, ledgerCtx)
+          : await adjustReservedQty(product, oldQty, fulfilledQty, session, ledgerCtx);
         if (!ok) {
+          // Stock moved between the read and the take -- refuse rather than
+          // guess again inside one request.
           throw Object.assign(
-            new Error(`Not enough stock for ${skuCode}. Available: ${Math.max(0, product.availableForSale)}, additional needed: ${targetConfirmed - oldQty}.`),
+            new Error(`Not enough stock for ${skuCode}. Available: ${Math.max(0, product.availableForSale)}, requested: ${qty}.`),
             { status: 409 },
           );
         }
-        fulfilledQty = targetConfirmed;
-        row.bookedQty = qty;
-        changes.push({ type: 'quantity', skuCode, fromQty: oldTotal, toQty: qty });
+      }
+
+      await setIndentShortfall(row, product, indentQty, session, req);
+      row.bookedQty = qty;
+      row.pendingQty = indentQty;
+      if (indentQty > 0) {
+        changes.push({
+          type: 'quantity-split', skuCode,
+          fromQty: oldTotal, toQty: qty,
+          confirmed: fulfilledQty, indentQty,
+        });
       } else {
-        // Confirm as much of the new total as stock allows; the remainder IS
-        // the indent (set, not added -- see setIndentShortfall).
-        const available = Math.max(0, product.availableForSale);
-        fulfilledQty = Math.min(qty, oldQty + available);
-        const indentQty = qty - fulfilledQty;
-
-        if (fulfilledQty !== oldQty) {
-          const { ok } = await adjustReservedQty(product, oldQty, fulfilledQty, session, ledgerCtx);
-          if (!ok) {
-            // Stock moved between the read and the take -- refuse rather than
-            // guess again inside one request.
-            throw Object.assign(
-              new Error(`Not enough stock for ${skuCode}. Available: ${Math.max(0, product.availableForSale)}, requested: ${qty}.`),
-              { status: 409 },
-            );
-          }
-        }
-
-        await setIndentShortfall(row, product, indentQty, session, req);
-        row.bookedQty = qty;
-        row.pendingQty = indentQty;
-        if (indentQty > 0) {
-          changes.push({
-            type: 'quantity-split', skuCode,
-            fromQty: oldTotal, toQty: qty,
-            confirmed: fulfilledQty, indentQty,
-          });
-        } else {
-          changes.push({ type: 'quantity', skuCode, fromQty: oldTotal, toQty: qty });
-        }
+        changes.push({ type: 'quantity', skuCode, fromQty: oldTotal, toQty: qty });
       }
     } else {
+      /**
+       * ── A SHIPPED LINE CANNOT CHANGE WHAT IT SHIPPED ────────────────────
+       *
+       * The swap below hands the OLD SKU's units back with giveBack(), which
+       * is the same credit the quantity floor and the removal guard refuse: on
+       * a dispatched line those units are with the customer, and no amount of
+       * editing the booking brings them home. It is also incoherent on its own
+       * terms — product A left the warehouse, so the line cannot retroactively
+       * have been for product B.
+       *
+       * Checked BEFORE takeFor(), so a refused swap has not touched the new
+       * SKU's stock either. See utils/shippedQuantity.js.
+       */
+      const swapShipped = shippedQtyOf(row);
+      if (swapShipped > 0) {
+        throw Object.assign(
+          new Error(`${swapShipped} unit(s) of ${oldSku} have already been dispatched, `
+            + `so this line cannot be changed to ${skuCode}.`),
+          { status: 409 },
+        );
+      }
+
       // SKU swap: take the new one FIRST, so a failure leaves the original
       // holding intact rather than giving back stock we then cannot re-take.
       if (!(await takeFor(product, row, qty))) {
@@ -1125,7 +1319,7 @@ const runUpdateItems = async (req, session) => {
           { status: 409 },
         );
       }
-      const oldProduct = await findProductBySku(oldSku, session);
+      const oldProduct = await findProductBySku(oldSku, session, row.brand);
       if (oldProduct) await giveBack(oldProduct, row, oldQty);
 
       /**
@@ -1255,6 +1449,14 @@ export const updateBookingItems = async (req, res, next) => {
         // Copied to the staff member who placed the booking, if the desk did.
         await sendEmail(to, `Quantities updated on your booking ${req.params.orderId}`, body, {
           cc: bookingCc(customer, updated),
+          emailKey: 'booking.quantityUpdated',
+          context: {
+            customerName: customer?.user || customer?.company || updated[0].company || 'Customer',
+            customerEmail: to,
+            company: customer?.company || updated[0].company || '',
+            orderId: req.params.orderId,
+            editorName: req.user.user || req.user.email || '',
+          },
         });
       })().catch((e) =>
         console.error('[updateBookingItems] quantity-change email failed:', e.message));
@@ -1720,6 +1922,15 @@ export const raisePo = async (req, res, next) => {
             // Copied to the staff member who placed the booking, if the desk did.
             cc: bookingCc(customer, updated),
             ...(parts.attachments.length ? { attachments: parts.attachments } : {}),
+            emailKey: 'po.raised',
+            context: {
+              customerName: customer?.customerName || customer?.user || customer?.company
+                || updated[0].company || 'Customer',
+              customerEmail: to,
+              company: customer?.company || updated[0].company || '',
+              orderId,
+              poNumber,
+            },
           });
         })().catch((e) => console.error('[raisePo] email error', e));
       }
@@ -2036,6 +2247,35 @@ export const cancelHeldIndent = async (req, res, next) => {
   try {
     const data = await cancelIndent({ id: req.params.id, reason: req.body?.reason, actor: req.user, req });
     res.status(200).json({ success: true, message: 'Indent cancelled.', data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ─── MSIL picklist access requests (rule: utils/picklistAccess.js) ───────────
+
+export const getPicklistRequests = async (req, res, next) => {
+  try {
+    const data = await requestsForBooking(req.params.orderId);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Approve one SKU until a day (`accessUntil`, YYYY-MM-DD), or reject it. */
+export const decidePicklistRequestLine = async (req, res, next) => {
+  try {
+    const data = await decideLine({
+      requestId: req.params.requestId,
+      skuCode: req.params.skuCode,
+      decision: req.body?.decision,
+      accessUntil: req.body?.accessUntil,
+      reason: req.body?.reason,
+      actor: req.user,
+      req,
+    });
+    res.status(200).json({ success: true, data });
   } catch (error) {
     next(error);
   }

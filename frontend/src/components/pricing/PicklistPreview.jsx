@@ -258,6 +258,15 @@ export const PicklistPreview = ({ doc, onClose, onDownload }) => {
                 </p>
                 <Field label="Booking No." value={doc.orderId} />
                 {doc.allocationLabel && <Field label="Allocation" value={doc.allocationLabel} />}
+                {doc.picklistReference && <Field label="Picklist Ref." value={doc.picklistReference} />}
+                {doc.requestedDispatchDate && <Field label="Dispatch On" value={fmtDate(doc.requestedDispatchDate)} />}
+                {doc.picklistCreatedBy && (
+                  <Field
+                    label="Created"
+                    value={`${doc.picklistCreatedBy}${doc.picklistCreatedAt ? `, ${fmtDate(doc.picklistCreatedAt)}` : ""}`}
+                  />
+                )}
+                {doc.picklistRemarks && <Field label="Instructions" value={doc.picklistRemarks} />}
                 <Field label="PO No." value={doc.poNumber || "Not raised"} />
                 <Field label="PO Date" value={doc.poDate ? fmtDate(doc.poDate) : "—"} />
                 <Field label="Payment Term" value={doc.paymentTerm} />

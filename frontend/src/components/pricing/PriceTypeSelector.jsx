@@ -3,6 +3,7 @@ import { IndianRupee, Loader2, AlertTriangle, Check, ShieldAlert, Ban } from "lu
 
 import { useSalesStore } from "../../store/salesStore";
 import { PRICE_TYPES, MANUAL_PRICE_TYPE, formatRupees } from "../../constants/pricing";
+import { onPricesUpdated } from "../../services/socketService";
 
 /**
  * Choose the rate a customer is being offered.
@@ -41,6 +42,18 @@ export const PriceTypeSelector = ({
       setError(res.success ? null : res);
     });
     return () => { cancelled = true; };
+  }, [orderId, loadPricing]);
+
+  // A tier price for one of this booking's SKUs was edited in Inventory while
+  // the selector is open: re-read the quote so the totals compared here are
+  // today's. The amount stamped is resolved by the server either way.
+  useEffect(() => {
+    if (!orderId) return undefined;
+    return onPricesUpdated((payload) => {
+      const lines = useSalesStore.getState().pricing?.lines || [];
+      const changed = new Set(payload?.skuCodes || []);
+      if (lines.some((l) => changed.has(l.skuCode))) loadPricing(orderId);
+    }, { throttleMs: 0 });
   }, [orderId, loadPricing]);
 
   // MSIL customers buy on the MSIL schedule. Suggested, never forced — the desk

@@ -1,4 +1,8 @@
 import { ChevronUp, ChevronDown, Eye, FileDown, FileSpreadsheet, PackageCheck, MapPin, Phone, Loader2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+
+import { IndentStatusBadge } from "../ui/IndentStatusBadge";
+import { indentDetailPath } from "../../routes/recordPaths";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import toast from "react-hot-toast";
 import { useIndentHistoryStore } from "../../store/indentHistoryStore";
@@ -12,6 +16,12 @@ import {
 
 import { canUseSalesDesk } from "../../utils/permissions";
 export const IndentHistoryTable = () => {
+  /*
+   * An indent opens as its OWN PAGE, not as a panel over this table. See
+   * components/drawer/DetailSurface.jsx.
+   */
+  const navigate = useNavigate();
+  const openIndent = (indent) => navigate(indentDetailPath(indent.indentNumber));
   const {
     indents,
     loading,
@@ -22,7 +32,6 @@ export const IndentHistoryTable = () => {
     page,
     setPage,
     limit,
-    setSelectedIndent,
     selectedIds,
     toggleSelectId,
     toggleSelectAll,
@@ -103,7 +112,11 @@ export const IndentHistoryTable = () => {
     );
   };
 
-  const colCount = seesCustomers ? 9 : 7;
+  /* The customer block is three columns now — Customer Name, Company Name and
+     Shop No. — and all three ride on the same cell: a customer's own indents
+     would show one shop number repeated down every row, which is noise, not
+     information. The export still carries it for everyone. */
+  const colCount = seesCustomers ? 11 : 8;
 
   return (
     <div className="flex flex-col gap-4">
@@ -126,6 +139,17 @@ export const IndentHistoryTable = () => {
               <th className="px-5 py-3 border-b border-slate-200">Booking ID</th>
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Customer Name</th>}
               {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Company Name</th>}
+              {/* The customer's shop, from the master record — a reservation
+                  carries no snapshot of its own. Same column, same label as
+                  the Sales Desk and Booking History. */}
+              {seesCustomers && <th className="px-5 py-3 border-b border-slate-200">Shop No.</th>}
+              {/* WHERE THIS INDENT STANDS. The table had no status column at
+                  all, so a cancelled indent and one still awaiting stock were
+                  told apart only by a badge beside the number — and the status
+                  FILTER selected rows the reader could not then distinguish.
+                  'PO Expired' and 'Cancelled' are deliberately different
+                  words and colours here, exactly as on the other two screens. */}
+              <th className="px-5 py-3 border-b border-slate-200">Status</th>
               <th
                 className="px-5 py-3 border-b border-slate-200 cursor-pointer hover:bg-slate-100"
                 onClick={() => handleSort("date")}
@@ -151,8 +175,11 @@ export const IndentHistoryTable = () => {
               currentIndents.map((indent) => (
                 <tr
                   key={indent.id}
+                  /* A closed indent is still a readable record, not a greyed-out
+                     one: the badge says it is closed and the row stays legible
+                     so it can be searched, opened and exported like any other. */
                   className="hover:bg-slate-50 transition-colors cursor-pointer"
-                  onClick={() => setSelectedIndent(indent)}
+                  onClick={() => openIndent(indent)}
                 >
                   <td className="px-5 py-4 text-center">
                     <input
@@ -237,20 +264,45 @@ export const IndentHistoryTable = () => {
                       </div>
                     </td>
                   )}
+                  {seesCustomers && (
+                    /* A dash where the master record carries no shop number —
+                       an honest blank, which says it needs filling in. */
+                    <td className="px-5 py-4 max-w-[140px]">
+                      <div
+                        className="text-slate-600 truncate"
+                        title={indent.shopNumber || 'No shop number on the master record'}
+                      >
+                        {indent.shopNumber || <span className="text-slate-400">—</span>}
+                      </div>
+                    </td>
+                  )}
+                  <td
+                    className="px-5 py-4"
+                    title={[
+                      indent.cancelledAt
+                        ? `Closed ${new Date(indent.cancelledAt).toLocaleString()}`
+                        : null,
+                      indent.cancellationReason,
+                    ].filter(Boolean).join(" · ") || undefined}
+                  >
+                    <IndentStatusBadge status={indent.status} />
+                  </td>
                   <td className="px-5 py-4 text-slate-600">
                     {indent.date ? new Date(indent.date).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-5 py-4 text-center font-bold text-slate-700">
                     {indent.itemCount}
                   </td>
-                  <td className="px-5 py-4 text-center font-black text-amber-600">
+                  {/* Amber is "still owed". A closed indent owes nothing, so its
+                      quantity is printed as a plain record of what was on it. */}
+                  <td className={`px-5 py-4 text-center font-black ${indent.cancelled ? "text-slate-400" : "text-amber-600"}`}>
                     {indent.totalQuantity}
                   </td>
                   <td className="px-5 py-4 text-center">
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedIndent(indent);
+                        openIndent(indent);
                       }}
                       className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors focus:outline-none"
                       title="View Details"

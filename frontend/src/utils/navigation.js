@@ -118,6 +118,7 @@ const FALLBACK_MODULES = [
       { key: "overview", label: "Admin Panel", path: "/admin", icon: "LayoutGrid", any: [PERMISSIONS.VIEW_ADMIN_OVERVIEW, PERMISSIONS.MANAGE_USERS, PERMISSIONS.MANAGE_ROLES] },
       { key: "customers", label: "Customer Management", path: "/admin/customers", icon: "Store", any: [PERMISSIONS.VIEW_CUSTOMER_USERS, PERMISSIONS.MANAGE_CUSTOMER_USERS, PERMISSIONS.MANAGE_USERS] },
       { key: "users", label: "Internal User Management", path: "/admin/users", icon: "Users", any: [PERMISSIONS.VIEW_USERS, PERMISSIONS.MANAGE_USERS] },
+      { key: "email_settings", label: "Email Settings", path: "/admin/email-settings", icon: "Mail", any: [PERMISSIONS.VIEW_EMAIL_SETTINGS] },
       // Roles & Permissions is deliberately absent: the matrix has one editor,
       // in the Employee Portal. See backend/config/moduleRegistry.js.
     ],

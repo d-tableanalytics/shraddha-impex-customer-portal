@@ -11,7 +11,8 @@ export default [
     "key": "sales.bookings",
     "portal": "customer",
     "paths": [
-      "/sales"
+      "/sales",
+      "/sales/bookings/:orderId"
     ],
     "title": "Sales Desk",
     "overview": {
@@ -26,11 +27,23 @@ export default [
     "functions": [
       {
         "title": "Pending PO / PO Generated tabs",
-        "detail": "Lists all bookings from all customers and all brands. 'Pending PO' shows bookings still waiting for a PO; 'PO Generated' shows locked ones. The counts stay the same whichever tab is open."
+        "detail": "Lists all bookings from all customers and all brands. 'Pending PO' shows bookings still waiting for a PO and leaves out the ones that have ended — expired and cancelled bookings are not work the desk can action, and a PO cannot be raised on either. 'PO Generated' shows locked ones. 'All Bookings' still holds every one of them, cancelled included. The counts stay the same whichever tab is open."
       },
       {
         "title": "Search bookings",
-        "detail": "Finds bookings by booking ID, SKU, PO number, company, customer name, or the SI Team member who placed it."
+        "detail": "Finds bookings by booking ID, SKU, PO number, company, customer name, shop number, or the SI Team member who placed it. Every one of them matches a whole value or part of one, in any case."
+      },
+      {
+        "title": "Shop No. column",
+        "detail": "The customer's shop, as the booking recorded it. Where a booking recorded none, it falls back to the shop number on the customer's master record; a dash means neither has one."
+      },
+      {
+        "title": "Cancelled bookings",
+        "detail": "A cancelled booking stays on the desk and its PO Status column reads a red 'Cancelled'; one the 7-day deadline closed reads an amber 'PO Expired' instead, so a decision somebody took is never mistaken for a deadline that simply passed. Hover either for who or what closed it and when. Opening it offers no Cancel booking button, and the server refuses a second cancellation in any case."
+      },
+      {
+        "title": "Booking page",
+        "detail": "Clicking a booking — a row, or the eye icon — opens a page of its own at /sales/bookings/<booking id>, not a panel over the desk. Everything the desk does to a booking is there: customer and Shop No., lines, Customer Pricing, Raise PO, allocations, the indent, status and cancellation, with exactly the permissions you had before. 'Back to Sales Desk' returns to the list as you left it — same tab, same search — and the address can be bookmarked or sent to a colleague."
       },
       {
         "title": "SI Team column",
@@ -83,6 +96,18 @@ export default [
       {
         "title": "Cancel an inward allocation",
         "detail": "Cancels stock that arrived against this booking's indent. The record is kept as Cancelled, and the stock and the indent are restored."
+      },
+      {
+        "title": "Tata partial dispatch (capability: generate_partial_picklist)",
+        "detail": "A Tata customer's booking reserves its full quantity once, at booking. Its drawer shows two tables: Original Booking (every SKU as booked, with booked, confirmed, on-picklist, dispatched, remaining and unallocated quantities; the booked quantities never change) and Partial Dispatches (one row per SKU on each picklist: reference, quantity, dispatch date, status, View / Download picklist). Booking never creates a picklist or dispatches anything by itself, even when every unit is in stock. '+ Create Partial Dispatch' in the Partial Dispatches table's header (enabled once the PO is raised) carves a piece of it off to dispatch on its own requested date. Each picklist is 'Partial Dispatch N' with its own status and pick list, and can be edited (quantity, date, remarks) or cancelled while it is still at Booking Received. None of this moves stock or changes available-for-sale: the units left inventory when the PO was raised. Cancelling a picklist returns its units to this booking for another picklist, never to general stock. The booking becomes Dispatched / Delivered only when every unit of the ORIGINAL booking has gone out — including any still awaited on its indent — not when the picklists so far are done. Cancelling the booking releases only what has not been dispatched. A partial picklist only moves forward; a missed dispatch date is flagged Overdue and nothing is released for it. Moving a picklist's status needs manage_orders, a separate permission from generating it. Marking a picklist Dispatched emails the customer once for that dispatch (its reference, date and SKUs, with each SKU's booked, dispatched-now, total-dispatched and remaining quantities, and how much of the whole booking has gone out); creating, editing, cancelling or readying one emails nobody. The last dispatch's email says the booking is fully dispatched, so the booking's own Dispatched email is not sent on top of it. If the email cannot be sent, the dispatch still stands and admins are alerted."
+      },
+      {
+        "title": "Ready to Dispatch and Dispatched (every customer type)",
+        "detail": "Two tables in every booking's drawer. READY TO DISPATCH lists every allocated entry marked Ready for Dispatch — the booking status for stock reserved at booking time, an inward allocation's own status, or a Tata partial dispatch's own status — with SKU, product, booked, allocated, ready and pending quantities, the arrival and its status. One picklist covers the whole table (View picklist / Download in the table header, every row's ready quantity on one document); there is no separate generate step. Tick rows, enter a dispatch quantity for each (partial quantities are fine) and press Dispatch with the actual dispatch date (never in the future): those quantities move to DISPATCHED at once, one dispatch per arrival by default, each under its own picklist number (BO-…-PLn). Dispatch needs the PO, and the same units can never be dispatched twice. DISPATCHED keeps every dispatch for reference: date, picklist number with View / Download, arrival, quantity and what the line still had to dispatch after it; each can later be marked Delivered. When every unit of an allocation has gone out this way, the allocation itself moves to Dispatched. None of this moves stock: the units left inventory when the PO was raised. Once a booking has a dispatch it stays open until every booked unit has gone out (its whole-booking Dispatched / Delivered is refused until then) and then moves on by itself with the usual customer email; cancelling it releases only what has not been dispatched. Needs manage_orders."
+      },
+      {
+        "title": "Tata Dispatches tab",
+        "detail": "Every Tata (partial-dispatch) booking and its picklists on one screen, read-only: booked, dispatched, on picklists, unallocated and pending-indent quantities per booking, the next dispatch date, and overdue / due today / due in 7 days counts. Filter by booking state (Open, Completed, All), picklist status, requested dispatch date range, overdue only and search; switch between Bookings and Picklists, and export what is shown to Excel. Clicking a row opens the booking, where every action is taken."
       },
       {
         "title": "Standalone Indents table",
@@ -245,7 +270,7 @@ export default [
       },
       {
         "title": "7-day PO deadline",
-        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically and its reserved stock goes back into available inventory. The job checks every hour. Its open Pending Indent is closed at the same time — an indent holds no stock, so closing it adds nothing to physical inventory.",
+        "detail": "A booking without a PO 7 × 24 hours after its booking date is cancelled automatically and its reserved stock goes back into available inventory. The job checks every hour. Its open Pending Indent is closed at the same time, marked 'Expired' rather than 'Cancelled' so a deadline is never mistaken for somebody's decision — an indent holds no stock, so closing it adds nothing to physical inventory. A booking made ENTIRELY of a pending indent expires on the same clock: nothing was reserved against it, so nothing is released, and only the request is closed.",
         "kind": "expiry",
         "verified": true
       },
@@ -257,7 +282,7 @@ export default [
       },
       {
         "title": "Expired Bookings tab",
-        "detail": "Bookings nobody raised a PO for in 7 days have their own tab and have left 'Pending PO', which is for work the desk can still action. They stay in 'All Bookings' and keep their full history — nothing is deleted — and each row is badged 'Expired, stock released' so it is never mistaken for a cancellation somebody decided on.",
+        "detail": "Bookings nobody raised a PO for in 7 days have their own tab and have left 'Pending PO', which is for work the desk can still action. They stay in 'All Bookings' and keep their full history — nothing is deleted — and each row's PO Status reads 'PO Expired' so it is never mistaken for a cancellation somebody decided on. A booking already past its deadline reads 'PO Expired' straight away, before the hourly job reaches it, and the PO Deadline column reads 'Expired' rather than 'Overdue' — the deadline is not one a booking can be late for and still meet. Hover it: until the job has run it says the stock is released at the next settlement run, not that it already has been.",
         "kind": "expiry",
         "verified": true
       },
@@ -283,7 +308,7 @@ export default [
     "steps": [
       "Open Sales Desk from the sidebar.",
       "Stay on 'Pending PO' and search for the booking.",
-      "Open it and check or correct the lines against the customer's PO.",
+      "Click it to open the booking's own page, and check or correct the lines against the customer's PO.",
       "Rearrange the lines to match the PO if needed, then save.",
       "Click Raise PO, fill in the details, delivery date and price type, then press Confirm & Lock PO.",
       "Move the status forward (Ready for Dispatch, Dispatched, Delivered) as the goods move.",

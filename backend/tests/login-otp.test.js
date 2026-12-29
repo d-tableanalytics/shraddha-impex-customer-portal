@@ -49,7 +49,7 @@ const {
   requestLoginOtp, verifyLoginOtp, login,
 } = await import('../modules/auth/auth.controller.js');
 const {
-  hashOtp, otpMatches, generateOtp, consumeOtp, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_MS,
+  hashOtp, otpMatches, generateOtp, consumeOtp, issueOtp, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_MS,
 } = await import('../utils/loginOtp.js');
 const { hashPassword } = await import('../utils/password.js');
 
@@ -114,9 +114,12 @@ beforeEach(async () => {
   await clearCollections();
   mailbox.length = 0;
   mailbox.failNext = false;
+  // 'Sales': OTP sign-in is Sales-only (see utils/loginOtp.js isOtpEligible),
+  // and this fixture backs every "code sent" / "code works" test below. The
+  // role-restriction tests further down use their own, differently-roled users.
   await User.create({
     email: EMAIL, user: 'A Person', password: await hashPassword(PASSWORD),
-    role: 'Customer', status: 'Active',
+    role: 'Sales', status: 'Active',
   });
 });
 
@@ -262,7 +265,7 @@ describe('signing in with a code', () => {
     assert.equal(res.statusCode, 200);
     assert.ok(res.payload.data.token, 'an access token in the same place');
     assert.equal(res.payload.data.email, EMAIL);
-    assert.equal(res.payload.data.role, 'Customer');
+    assert.equal(res.payload.data.role, 'Sales');
     assert.ok(res.payload.data.expiresInMs > 0);
 
     // The refresh cookie, httpOnly, exactly as a password sign-in sets it.
@@ -380,6 +383,93 @@ describe('signing in with a code', () => {
     // And the code was spent anyway, so a refusal is not a second chance.
     const row = await LoginOtp.findOne({ email: EMAIL }).lean();
     assert.ok(row.consumedAt);
+  });
+});
+
+// ===========================================================================
+// OTP sign-in is Sales-only
+// ===========================================================================
+
+describe('Sales-only eligibility', () => {
+  const nonSales = async (overrides = {}) => User.create({
+    email: 'nonsales@example.com', user: 'Not Sales', password: await hashPassword(PASSWORD),
+    role: 'Customer', status: 'Active', ...overrides,
+  });
+
+  test('a Customer cannot request a code', async () => {
+    await nonSales();
+    const res = await call(requestLoginOtp, { email: 'nonsales@example.com' });
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+    assert.equal(mailbox.length, 0, 'nothing should be mailed to an ineligible account');
+    assert.equal(await LoginOtp.countDocuments(), 0, 'no code should exist to be guessed');
+  });
+
+  test('an Admin cannot request a code', async () => {
+    await nonSales({ email: 'admin@example.com', role: 'Admin' });
+    const res = await call(requestLoginOtp, { email: 'admin@example.com' });
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+    assert.equal(mailbox.length, 0);
+  });
+
+  test('an MSIL customer cannot request a code', async () => {
+    await nonSales({ email: 'msil@example.com', customerCategory: 'MSIL' });
+    const res = await call(requestLoginOtp, { email: 'msil@example.com' });
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+    assert.equal(mailbox.length, 0);
+  });
+
+  test('ineligibility is checked before the account-status gate', async () => {
+    // An INACTIVE non-Sales account must fail for the same OTP_NOT_ELIGIBLE
+    // reason, not the "inactive" one — the method is refused before status is
+    // even consulted.
+    await nonSales({ status: 'Inactive' });
+    const res = await call(requestLoginOtp, { email: 'nonsales@example.com' });
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+  });
+
+  test('a non-Sales account cannot verify a code even if one already exists for it', async () => {
+    // Defence in depth: issue a code directly through the service (bypassing
+    // the request handler's gate) and confirm the VERIFY handler refuses it on
+    // its own, independent re-check.
+    const user = await nonSales();
+    const { code } = await issueOtp({ email: 'nonsales@example.com', user, req: {} });
+
+    const res = await call(verifyLoginOtp, { email: 'nonsales@example.com', code });
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+  });
+
+  test('a Sales role revoked after a code is sent cannot be used to sign in', async () => {
+    const code = await requestCode(); // EMAIL is 'Sales' per the fixture
+    await User.updateOne({ email: EMAIL }, { $set: { role: 'Customer' } });
+
+    const res = await call(verifyLoginOtp, { email: EMAIL, code });
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.payload.code, 'OTP_NOT_ELIGIBLE');
+
+    // The code is spent regardless, so restoring the role cannot resurrect it.
+    const row = await LoginOtp.findOne({ email: EMAIL }).lean();
+    assert.ok(row.consumedAt);
+  });
+
+  test('password login remains available to a non-Sales account', async () => {
+    await nonSales();
+    const res = await call(login, { email: 'nonsales@example.com', password: PASSWORD });
+    assert.equal(res.statusCode, 200);
+  });
+
+  test('a Sales user still signs in with OTP (the gate does not over-block)', async () => {
+    const code = await requestCode();
+    const res = await call(verifyLoginOtp, { email: EMAIL, code });
+    assert.equal(res.statusCode, 200);
   });
 });
 

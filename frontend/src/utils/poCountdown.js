@@ -9,10 +9,13 @@ export const DAY = 24 * HOUR;
  *   > 1 day  → "5d 3h left"
  *   > 1 hour → "7h 12m left"
  *   else     → "43m left"
- * Non-positive input reads as "Overdue".
+ *
+ * Non-positive input reads as "Expired", not "Overdue": the PO deadline is not
+ * a date a booking can be late for and still meet — once it passes, no PO can
+ * be raised against that booking at all. See PoCountdown.
  */
 export const formatRemaining = (ms) => {
-  if (!Number.isFinite(ms) || ms <= 0) return "Overdue";
+  if (!Number.isFinite(ms) || ms <= 0) return "Expired";
   const d = Math.floor(ms / DAY);
   const h = Math.floor((ms % DAY) / HOUR);
   const m = Math.floor((ms % HOUR) / MINUTE);

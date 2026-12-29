@@ -529,33 +529,157 @@ describe('deletion', () => {
   });
 
   /**
-   * WITHDRAWING THE LAST LINE OF A STANDALONE BOOKING REMOVES THE BOOKING.
+   * WITHDRAWING THE LAST LINE OF A STANDALONE BOOKING LEAVES A CANCELLED
+   * BOOKING ON THE RECORD — VISIBLE, AND INERT.
    *
-   * Asserted rather than fixed, because it is what a standalone booking IS. It
-   * has no Order rows at all (confirmation writes none when nothing was
-   * confirmed), so `loadStandaloneBooking` composes it entirely from the OPEN
-   * reservations under its PI- number. Withdraw the last of those and there is
-   * nothing left for the desk to show.
+   * This test asserted the opposite until 2026-12-14: that the booking 404'd.
+   * That WAS the behaviour, and the reasoning behind it was sound as far as it
+   * went — a standalone booking has no Order rows at all, so it is composed
+   * entirely from the reservations under its PI- number, and reading only OPEN
+   * reservations meant withdrawing the last line left nothing to compose.
    *
-   * Making the booking linger would mean widening that query to closed
-   * reservations, which would put every historically-cancelled indent back on
-   * the Sales Desk list — a far worse outcome than a booking disappearing when
-   * the desk itself emptied it. The drawer handles the 404 by closing and
-   * saying so; see SalesBookingDrawer.
+   * The business requirement is now explicit and it is the other way round: a
+   * cancelled booking must stay reachable for reference and audit. A record
+   * that disappears is one nobody can answer a question about, and "it 404s"
+   * is not an answer a customer asking what happened to their indent can use.
    *
-   * Nothing is lost: the reservation survives as Cancelled, with its quantity
-   * and reason, and the Activity Log row names the booking.
+   * SO THE 404 IS GONE — BUT NOT BY TRADING IT FOR A 200. Visibility is the
+   * cheap half of the requirement; the expensive half is that the thing now
+   * visible must be completely inert. Everything below this line checks that
+   * half, in the order the requirement states it:
+   *
+   *   visible            200, and it carries its own quantities
+   *   cancelled          status, statusLabel and poStatus all say so
+   *   no reservation     the line is Cancelled; nothing is held
+   *   no stock moved     counters and the ledger are untouched by ANY of it,
+   *                      including by the act of looking
+   *   not active demand  absent from the indent queue, from Pending PO, and
+   *                      from the standalone-indent count
+   *   not active qty     pendingIndentQty 0 — the ask survives as bookedQtyEver
+   *   read-only          every mutating route refuses it: amend, indent edit,
+   *                      indent delete, PO, picklist, dispatch
+   *
+   * The reservation, its reason and the Activity Log row are asserted at the
+   * end, as they always were.
    */
-  test('withdrawing the last line of a standalone booking takes the booking off the desk', async () => {
+  test('a fully cancelled standalone booking stays visible, cancelled and read-only', async () => {
     const p = await product('SKU-Z', 0);
     const orderId = await book(U.customer, p, 40);
+    const indentNumber = orderId.replace(/^BO-/, 'PI-');
     const line = await lineFor(orderId, 'SKU-Z');
-    await DELETE(editUrl(orderId, line.reservationId), U.admin);
 
-    const res = await GET(`/api/v1/sales/bookings/${encodeURIComponent(orderId)}`, U.admin);
-    assert.equal(res.status, 404, 'a standalone booking with no open indent has no content left');
+    // Stock arrives AFTER the booking, so the indent is still open and there is
+    // something on the shelf for a mistaken release to inflate.
+    await Koken().updateOne({ skuCode: 'SKU-Z' },
+      { $set: { availableForSale: 12, totalAvailableQuantity: 12 } });
 
-    // But the record of it does survive.
+    const withdrawn = await DELETE(editUrl(orderId, line.reservationId), U.admin,
+      { reason: 'Customer withdrew' });
+    assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
+
+    // ── VISIBLE, and looking at it changes nothing ──────────────────────────
+    const res = await expectNoStockMovement(['SKU-Z'], 'opening a cancelled booking', () =>
+      GET(`/api/v1/sales/bookings/${encodeURIComponent(orderId)}`, U.admin));
+    assert.equal(res.status, 200,
+      `a cancelled standalone booking must stay readable: ${JSON.stringify(res.body)}`);
+    const booking = res.body.data;
+    assert.equal(booking.orderId, orderId);
+    assert.equal(booking.standaloneIndent, true, 'it never had order rows and still has none');
+
+    // ── CANCELLED, and labelled so everywhere the desk reads ────────────────
+    assert.equal(booking.status, 'Cancelled');
+    assert.equal(booking.statusLabel, 'Cancelled');
+    assert.equal(booking.poStatus, 'Cancelled',
+      'the four-word PO status every screen shares must say Cancelled, not PO Pending');
+    assert.equal(booking.canRaisePo, false);
+    assert.equal(booking.locked, false, 'no PO was ever raised against it');
+
+    // ── NO OUTSTANDING RESERVATION, NO HELD STOCK ───────────────────────────
+    assert.deepEqual(
+      await counters('SKU-Z'),
+      { availableForSale: 12, bookedQuantity: 0, totalAvailableQuantity: 12 },
+      'an indent held nothing, so cancelling it gave nothing back and took nothing',
+    );
+    assert.equal(
+      await Reservation.countDocuments({
+        indentNumber, status: { $in: ['Pending', 'Partially Confirmed'] },
+      }),
+      0,
+      'nothing on this booking is still outstanding',
+    );
+    assert.equal(await Order.countDocuments({ orderId }), 0,
+      'cancelling must not have minted order rows');
+
+    // ── NOT ACTIVE PROCUREMENT DEMAND ───────────────────────────────────────
+    const queue = await GET('/api/v1/reservations/pending', U.admin);
+    assert.equal(queue.status, 200, JSON.stringify(queue.body));
+    assert.equal(
+      (queue.body.data ?? []).filter((r) => r.indentNumber === indentNumber).length,
+      0,
+      'a cancelled line must not sit in the indent queue the desk buys against',
+    );
+
+    const desk = await GET('/api/v1/sales/bookings', U.admin);
+    assert.equal(desk.status, 200, JSON.stringify(desk.body));
+    assert.ok(
+      desk.body.data.some((b) => b.orderId === orderId),
+      'it must still be listed — All Bookings is the reference view',
+    );
+    assert.equal(desk.body.meta.pendingPo, 0, 'it is not work the desk has to do');
+    assert.equal(desk.body.meta.standaloneIndents, 0,
+      'it is not a request anybody is waiting on');
+    const pendingTab = await GET('/api/v1/sales/bookings?status=pending', U.admin);
+    assert.equal(
+      pendingTab.body.data.filter((b) => b.orderId === orderId).length, 0,
+      'and it must not appear on the Pending PO tab',
+    );
+
+    // ── NOT ACTIVE BOOKED OR INDENT QUANTITY ────────────────────────────────
+    assert.equal(booking.totals.pendingIndentQty, 0,
+      'cancelled units are nobody\'s outstanding indent');
+    assert.equal(booking.totals.allocatedQty, 0, 'it never held stock to allocate');
+    assert.equal(booking.totals.totalBookedQty, 0, 'nothing is still on order');
+    identity(booking.totals, 'on a cancelled standalone booking');
+    assert.equal(booking.totals.bookedQtyEver, 40,
+      'but what the customer originally asked for is still on the record');
+    assert.equal((booking.indent?.lines ?? []).length, 0,
+      'the drawer is handed no editable indent lines');
+
+    // ── READ-ONLY: every mutating route refuses, and none of them moves stock ─
+    const refusals = await expectNoStockMovement(['SKU-Z'], 'operating a cancelled booking', async () => ({
+      addSku: await PUT(`/api/v1/sales/bookings/${orderId}/items`, U.admin,
+        { lines: [{ skuCode: 'SKU-Z', quantity: 5 }] }),
+      editIndent: await PATCH(editUrl(orderId, line.reservationId), U.admin, { quantity: 10 }),
+      deleteIndent: await DELETE(editUrl(orderId, line.reservationId), U.admin,
+        { reason: 'again' }),
+      raisePo: await POST(`/api/v1/sales/bookings/${orderId}/po`, U.admin,
+        { poNumber: '7000099999' }),
+      picklist: await GET(`/api/v1/sales/bookings/${orderId}/picklist`, U.admin),
+      dispatch: await PUT(`/api/v1/orders/booking/${orderId}/status`, U.admin,
+        { status: 'Dispatched' }),
+    }));
+    for (const [what, reply] of Object.entries(refusals)) {
+      assert.ok(reply.status >= 400,
+        `${what} must be refused on a cancelled booking, got ${reply.status} `
+        + JSON.stringify(reply.body));
+    }
+    // The amend and PO paths name the reason rather than merely failing.
+    assert.equal(refusals.addSku.status, 409);
+    assert.equal(refusals.raisePo.status, 409);
+    assert.match(refusals.editIndent.body.message, /no longer be edited/i);
+    assert.match(refusals.deleteIndent.body.message, /no longer be edited/i);
+
+    // Nothing the refusals touched changed state.
+    assert.equal(await Order.countDocuments({ orderId }), 0, 'still no order rows');
+    assert.equal(
+      await Reservation.countDocuments({
+        indentNumber, status: { $in: ['Pending', 'Partially Confirmed'] },
+      }),
+      0,
+      'and nothing was reopened',
+    );
+
+    // ── AND THE RECORD OF IT SURVIVES, exactly as before ────────────────────
     const row = await Reservation.findOne({ reservationId: line.reservationId }).lean();
     assert.equal(row.status, 'Cancelled');
     assert.equal(row.quantity, 40);

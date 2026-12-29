@@ -63,10 +63,21 @@ describe("pageForPath", async () => {
     expect(pageForPath("/admin/users")).toBe("UserManagement");
   });
 
+  test("the record pages are matched by pattern, and never swallow their listing", () => {
+    expect(pageForPath("/sales/bookings/BO-2026-000001")).toBe("SalesBookingPage");
+    expect(pageForPath("/orders/history/BO-2026-000001")).toBe("BookingDetailPage");
+    expect(pageForPath("/orders/indent-history/PI-2026-000001")).toBe("IndentDetailPage");
+    // The listings still resolve to themselves, not to their record page.
+    expect(pageForPath("/sales")).toBe("SalesDesk");
+    expect(pageForPath("/orders/indent-history")).toBe("IndentHistory");
+  });
+
   test("leaves unknown paths alone", () => {
     expect(pageForPath("/nowhere")).toBeNull();
     // FMS lives in the Employee Portal only; this is not a route here.
     expect(pageForPath("/fms/o2d/tasks")).toBeNull();
-    expect(pageForPath("/orders/history/extra")).toBeNull();
+    // One segment past a listing IS a route now — a booking's own page — so
+    // the unknown path here goes two deep.
+    expect(pageForPath("/orders/history/BO-1/extra")).toBeNull();
   });
 });

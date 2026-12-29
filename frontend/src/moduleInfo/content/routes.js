@@ -29,14 +29,16 @@ export default [
     "key": "customer_portal.booking_history",
     "title": "Booking History",
     "paths": [
-      "/orders/history"
+      "/orders/history",
+      "/orders/history/:orderNumber"
     ]
   },
   {
     "key": "customer_portal.indent_history",
     "title": "Indent History",
     "paths": [
-      "/orders/indent-history"
+      "/orders/indent-history",
+      "/orders/indent-history/:indentNumber"
     ]
   },
   {
@@ -64,7 +66,8 @@ export default [
     "key": "sales.bookings",
     "title": "Sales Desk",
     "paths": [
-      "/sales"
+      "/sales",
+      "/sales/bookings/:orderId"
     ]
   },
   {

@@ -144,11 +144,20 @@ describe('who may amend a committed booking', () => {
 // ---------------------------------------------------------------------------
 
 describe('order status bounds the amendment', () => {
-  test('the amendable set is the stages before dispatch', () => {
-    assert.deepEqual(AMENDABLE_STATUSES, ['PO Received', 'Booked', 'Ready for Dispatch']);
+  /**
+   * UPDATED 2026-12-11. Dispatched moved from closed to amendable on the
+   * product owner's decision (§11 of the remediation brief protects
+   * "successfully delivered" quantities and nothing earlier). The bound is now
+   * DELIVERY rather than the warehouse door; Delivered and Cancelled are
+   * unchanged and still closed to everyone including the wildcard. See the
+   * note on AMENDABLE_STATUSES in utils/bookingLock.js for what amending an
+   * in-flight dispatch costs.
+   */
+  test('the amendable set runs to dispatch, and stops at delivery', () => {
+    assert.deepEqual(AMENDABLE_STATUSES, ['PO Received', 'Booked', 'Ready for Dispatch', 'Dispatched']);
     assert.equal(amendmentBlockedBecause([{ status: 'PO Received' }]), null);
     assert.equal(amendmentBlockedBecause([{ status: 'Ready for Dispatch' }]), null);
-    assert.match(amendmentBlockedBecause([{ status: 'Dispatched' }]), /dispatched/);
+    assert.equal(amendmentBlockedBecause([{ status: 'Dispatched' }]), null);
     assert.match(amendmentBlockedBecause([{ status: 'Delivered' }]), /delivered/);
     assert.match(amendmentBlockedBecause([{ status: 'Cancelled' }]), /cancelled/);
   });
@@ -160,11 +169,39 @@ describe('order status bounds the amendment', () => {
     );
   });
 
-  test('a dispatched booking is closed to Sales AND to the wildcard', async () => {
+  /**
+   * REPLACES 'a dispatched booking is closed to Sales AND to the wildcard'
+   * (2026-12-11). The rule changed, so the test states the new rule rather
+   * than the old one — and keeps asserting on the STOCK, which is the part
+   * that was never in question: whatever the desk is allowed to do, the
+   * counters have to follow it exactly.
+   */
+  test('a dispatched booking may be amended, and its stock follows', async () => {
     const user = await customer();
     const p = await product(100);
     const { orderId, lines } = await bookAndRaisePo(user, [[p, 10]]);
     await call(updateBookingStatus, { user: ADMIN, params: { orderId }, body: { status: 'Dispatched' } });
+    // The PO consumed the 10: 90 available, 90 on hand.
+    assert.deepEqual(await stockOf(p._id), { available: 90, booked: 0, total: 90 });
+
+    const res = await call(updateBookingItems, {
+      user: SALES, params: { orderId },
+      body: { lines: [{ id: String(lines[0]._id), skuCode: p.skuCode, quantity: 20 }] },
+    });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
+
+    assert.deepEqual(await stockOf(p._id), { available: 80, booked: 0, total: 80 },
+      'the extra ten did not leave inventory');
+    await assertConsistent(p._id, 'after amending a dispatched booking');
+    assert.equal((await Order.findById(lines[0]._id).lean()).confirmedQty, 20);
+  });
+
+  test('a DELIVERED booking is still closed to Sales AND to the wildcard', async () => {
+    const user = await customer();
+    const p = await product(100);
+    const { orderId, lines } = await bookAndRaisePo(user, [[p, 10]]);
+    await call(updateBookingStatus, { user: ADMIN, params: { orderId }, body: { status: 'Dispatched' } });
+    await call(updateBookingStatus, { user: ADMIN, params: { orderId }, body: { status: 'Delivered' } });
     const before = await stockOf(p._id);
 
     for (const actor of [SALES, ADMIN]) {
@@ -309,7 +346,19 @@ describe('inventory after a post-PO amendment', () => {
     assert.equal(await Order.countDocuments({ orderId }), 1);
   });
 
-  test('an increase beyond available stock is refused and nothing moves', async () => {
+  /**
+   * UPDATED 2026-12-11. An increase past available stock used to be a hard
+   * 409 on a committed booking, which is the one place in the application
+   * where a shortfall was refused rather than indented. §9 and §11 of the
+   * remediation brief say the shortage becomes a Pending Indent, and §8 says
+   * the rule must be the same before and after the PO — so the refusal is
+   * gone and the booking now carries what the customer asked for, split the
+   * way every other path splits it.
+   *
+   * WHAT IS STILL ASSERTED, and matters more than the status code: stock
+   * moves by EXACTLY the units the shelf could cover, and not one more.
+   */
+  test('an increase beyond available stock takes what there is and indents the rest', async () => {
     const user = await customer();
     const p = await product(20);
     const { orderId, lines } = await bookAndRaisePo(user, [[p, 10]]);
@@ -319,11 +368,14 @@ describe('inventory after a post-PO amendment', () => {
       user: SALES, params: { orderId },
       body: { lines: [{ id: String(lines[0]._id), skuCode: p.skuCode, quantity: 100 }] },
     });
-    assert.equal(res.statusCode, 409);
-    assert.match(res.payload.message, /Not enough stock/);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
 
-    assert.deepEqual(await stockOf(p._id), { available: 10, booked: 0, total: 10 }, 'unchanged');
-    assert.equal((await Order.findById(lines[0]._id).lean()).confirmedQty, 10, 'the line is unchanged too');
+    assert.deepEqual(await stockOf(p._id), { available: 0, booked: 0, total: 0 },
+      'more than the available ten units left inventory');
+    const row = await Order.findById(lines[0]._id).lean();
+    assert.equal(row.confirmedQty, 20, 'the line should hold the original 10 plus the 10 that were free');
+    assert.equal(row.pendingQty, 80, 'the shortfall should be on the indent');
+    await assertConsistent(p._id, 'after an over-reach');
   });
 
   test('a failed line in a multi-line save leaves the whole save undone', async () => {

@@ -4,7 +4,7 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { ERPButton } from "../ui/ERPButton";
 import { DateField } from "../ui/DateField";
-import { useIndentHistoryStore, INDENT_STATUSES } from "../../store/indentHistoryStore";
+import { useIndentHistoryStore, INDENT_STATUSES, INDENT_STATUS_LABELS } from "../../store/indentHistoryStore";
 import { useUserStore } from "../../store/userStore";
 import {
   CUSTOMER_EXPORT_COLS, customerExportRow, exportDate, poNumberValue,
@@ -102,8 +102,8 @@ export const IndentToolbar = () => {
             type="text"
             placeholder={
               seesCustomers
-                ? "Search Indent No, Booking ID, SKU, Customer..."
-                : "Search Indent No, Booking ID, SKU..."
+                ? "Search Indent No, Booking ID, SKU, Customer, Shop No..."
+                : "Search Indent No, Booking ID, SKU, Shop No..."
             }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -187,9 +187,12 @@ export const IndentToolbar = () => {
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg outline-none focus:border-primary-500 text-slate-700 font-semibold"
             >
               <option value="all">All Statuses</option>
+              {/* The VALUE stays the stored status, which is what the filter
+                  compares against; only the wording differs, so the dropdown
+                  reads the same words as the Status column beside it. */}
               {INDENT_STATUSES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {INDENT_STATUS_LABELS[s] || s}
                 </option>
               ))}
             </select>

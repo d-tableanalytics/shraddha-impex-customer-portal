@@ -3,7 +3,6 @@ import { PageHeader } from "../../components/common/PageHeader";
 import { MetricsCard } from "../../components/cards/MetricsCard";
 import { OrderToolbar } from "../../components/layout/OrderToolbar";
 import { OrderHistoryTable } from "../../components/tables/OrderHistoryTable";
-import { OrderDrawer } from "../../components/drawer/OrderDrawer";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
 import { useCartStore } from "../../store/cartStore";
 
@@ -35,9 +34,9 @@ export const OrderHistory = () => {
 
       <OrderToolbar />
 
+      {/* A booking opens as its own page (/orders/history/:orderNumber), so
+          there is no panel here any more. */}
       <OrderHistoryTable />
-
-      <OrderDrawer />
     </div>
   );
 };

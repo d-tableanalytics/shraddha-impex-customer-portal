@@ -430,7 +430,9 @@ describe('Indent closes with its booking', () => {
     await runPoSettlement();
 
     const after = await Reservation.findOne({ indentNumber }).lean();
-    assert.equal(after.status, 'Cancelled', 'an expired booking left its indent open');
+    // Closed as 'Expired' — the deadline's word, kept apart from a person's
+    // cancellation (poExpiryJob passes closeIndentAs: 'Expired').
+    assert.equal(after.status, 'Expired', 'an expired booking left its indent open');
     assert.match(after.cancellationReason || '', /no PO|expired/i);
   });
 

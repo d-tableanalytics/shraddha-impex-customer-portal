@@ -39,6 +39,8 @@ import { buildBookingJourney, journeyTablesHtml } from '../../utils/bookingJourn
 import {
   bookingStatusOf, stageOf, stageLabel, isNotifiableStage, normalizeStatus,
 } from '../../utils/bookingLifecycle.js';
+import { bookingFullyDispatched, followsPiecewiseDispatch } from '../../utils/tataDispatch.js';
+import { openBookingIndentQty } from '../../utils/stockSettlement.js';
 
 /** The customer fields the email body and the log need. Never the password. */
 const CUSTOMER_FIELDS = 'email user company customerName customerCategory preferences bookingCcEmails role';
@@ -177,6 +179,24 @@ const notifyCustomer = async ({ event, orderId, status, previousStatus, rows, ch
 };
 
 /**
+ * Record on the timeline event that another mail covers this change, so no
+ * status email is sent for it. The log names that mail, rather than showing a
+ * stage that was silently never announced; whether THAT mail went is recorded
+ * where it was sent from. 'not_applicable' offers no resend.
+ */
+const coveredNotification = async (event, coveredBy) => {
+  if (!event) return null;
+  const notification = {
+    state: 'not_applicable',
+    reason: `Not emailed separately: covered by ${coveredBy}.`,
+    attempts: 0,
+  };
+  await BookingStatusEvent.updateOne({ _id: event._id }, { $set: { notification } })
+    .catch((e) => console.error('[Booking Status] could not log notification outcome:', e.message));
+  return notification;
+};
+
+/**
  * Move a whole booking to a new lifecycle stage.
  *
  * @param {object}  args
@@ -185,9 +205,18 @@ const notifyCustomer = async ({ event, orderId, status, previousStatus, rows, ch
  * @param {string} [args.remarks] Note stored on the lines and the timeline.
  * @param {object} [args.actor]   The admin making the change. Null for jobs.
  * @param {object} [args.req]     Express request, for the audit trail.
+ * @param {string} [args.customerMailCoveredBy] Names another mail that has
+ *        ALREADY told the customer about this change — set only by the Tata
+ *        completion check, when the final partial dispatch's own email says the
+ *        booking is fully dispatched. The stage still moves and the timeline
+ *        event, in-app notice and audit entry are still written; only the
+ *        second, redundant customer email is not sent. Unset (every other
+ *        caller): unchanged behaviour.
  * @returns {{ok, code?, message?, changed, previousStatus, status, event?, notification?}}
  */
-export const applyBookingStatus = async ({ orderId, status, remarks, actor = null, req = null }) => {
+export const applyBookingStatus = async ({
+  orderId, status, remarks, actor = null, req = null, customerMailCoveredBy = null,
+}) => {
   const allowed = Order.schema.path('status').enumValues;
   if (!status || !allowed.includes(status)) {
     return { ok: false, code: 400, message: `Invalid status. Allowed: ${allowed.join(', ')}` };
@@ -208,6 +237,24 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
     return { ok: false, code: 404, message: 'Booking not found.' };
   }
 
+  /**
+   * A CANCELLED BOOKING IS CLOSED, INCLUDING TO A STAGE CHANGE.
+   *
+   * The write below matched every line of the booking, cancelled ones
+   * included, so moving a cancelled booking to "Ready for Dispatch" rewrote
+   * its lines' status and left them reading as live work. Their stockState
+   * stays 'released' and their confirmedQty stays whatever it was, so a later
+   * amendment would re-level a reservation the line no longer holds — stock
+   * invented from a booking everybody believed was over.
+   */
+  if (rows.every((r) => r.status === 'Cancelled')) {
+    return {
+      ok: false,
+      code: 409,
+      message: 'Booking ' + orderId + ' has been cancelled. A cancelled booking cannot be moved to another stage.',
+    };
+  }
+
   const previousStatus = bookingStatusOf(rows);
 
   // The customer is emailed when the status ACTUALLY changes, and only then.
@@ -222,13 +269,61 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
     };
   }
 
+  /**
+   * A TATA BOOKING'S UNITS LEAVE ONLY THROUGH A PARTIAL PICKLIST.
+   *
+   * For every other customer this whole-booking button IS the dispatch event.
+   * For Tata it is not: the full quantity was reserved at booking time and
+   * goes out in pieces, each through its own allocation batch (see
+   * modules/sales/partialPicklist.service.js), which is also what calls back
+   * into this function — with every line already fully dispatched — once the
+   * last piece lands. A staff member clicking "Dispatched" on the booking
+   * itself, before every piece has actually gone, would flag units as shipped
+   * that are still sitting reserved; refused here rather than only hidden in
+   * the UI, because the UI is not the only caller of this function.
+   *
+   * The ORIGINAL booking is what must be fulfilled, so units still waiting on
+   * the booking's own indent hold it back too, until they arrive and ship or
+   * the indent is closed.
+   *
+   * Applies to a Tata customer's booking and to any booking already carrying a
+   * live partial picklist, whatever the customer's category is now — see
+   * followsPartialDispatch in utils/tataDispatch.js.
+   *
+   * Only for these two terminal stages — every other transition costs nothing
+   * extra.
+   */
+  if (['Dispatched', 'Delivered'].includes(status) && rows[0]?.user) {
+    const customer = await User.findById(rows[0].user, 'customerCategory').lean();
+    if (followsPiecewiseDispatch(rows, customer)) {
+      const awaitingIndent = await openBookingIndentQty(orderId);
+      if (!bookingFullyDispatched(rows, status, { awaitingIndent })) {
+        return {
+          ok: false,
+          code: 409,
+          message: `Booking ${orderId} still has units that have not ${status === 'Delivered' ? 'been delivered' : 'gone out'} `
+            + 'under a picklist'
+            + (awaitingIndent > 0 ? ` (${awaitingIndent} unit(s) are still awaited on its indent)` : '')
+            + '. Generate and move the remaining picklist(s) first — the booking moves to this stage '
+            + 'by itself once every unit has.',
+        };
+      }
+    }
+  }
+
   const changedAt = new Date();
   const set = { status, statusTimestamp: changedAt };
   if (remarks) set.remarks = remarks;
 
   // `$ne` makes the write itself the guard: two requests racing on the same
   // transition cannot both modify the same row, so only one can go on to email.
-  const result = await Order.updateMany({ orderId, status: { $ne: status } }, { $set: set });
+  // `$nin` rather than `$ne`: a line cancelled on its own inside an otherwise
+  // live booking must not be swept back into the lifecycle by the booking
+  // moving on without it. Same reasoning as the guard above.
+  const result = await Order.updateMany(
+    { orderId, status: { $nin: [status, 'Cancelled'] } },
+    { $set: set },
+  );
   if (!result.modifiedCount) {
     return {
       ok: true,
@@ -269,9 +364,11 @@ export const applyBookingStatus = async ({ orderId, status, remarks, actor = nul
     { meta: { orderId, previousStatus, status, lineItems: result.modifiedCount } },
   );
 
-  const notification = await notifyCustomer({
-    event, orderId, status, previousStatus, rows, changedAt,
-  });
+  const notification = customerMailCoveredBy
+    ? await coveredNotification(event, customerMailCoveredBy)
+    : await notifyCustomer({
+      event, orderId, status, previousStatus, rows, changedAt,
+    });
 
   return {
     ok: true,

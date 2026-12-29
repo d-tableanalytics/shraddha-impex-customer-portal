@@ -68,14 +68,23 @@ const makeCustomer = () => User.create({
 });
 
 /**
- * When this booking was confirmed: a fortnight ago.
+ * When this booking was confirmed: two days ago.
  *
  * Deliberately not today. The dispatch date is the booking day + 3, and a
  * booking confirmed today would give the same answer as a rule counting from the
  * PO day — so a fixture dated today could not tell a correct implementation from
- * the one this replaced.
+ * the one this replaced. Two days still tells them apart (booking + 3 lands
+ * tomorrow, PO day + 3 lands in three days).
+ *
+ * AND DELIBERATELY INSIDE THE SEVEN-DAY PO WINDOW. This was a fortnight, which
+ * was fine while `updateOrderPO` ignored the PO deadline entirely — that was a
+ * defect (the sales route had always enforced it), and now that the route
+ * refuses an overdue booking on both paths, a fortnight-old fixture is simply an
+ * expired booking and the route is right to reject it. These three cases are
+ * about DATING a PO, not about the deadline; the deadline has its own coverage
+ * in tests/inventory-booking-system.test.js (INV-32b).
  */
-const CONFIRMED_AT = new Date(Date.now() - 14 * 86_400_000);
+const CONFIRMED_AT = new Date(Date.now() - 2 * 86_400_000);
 
 /** A line as a pre-dispatch-date booking left it: confirmed, but never dated. */
 const makeUndatedLine = (user, over = {}) => Order.create({
@@ -173,7 +182,13 @@ describe('raising a PO through PUT /orders/:orderId/po', () => {
   test('a date the desk picked by hand is left alone', async () => {
     const customer = await makeCustomer();
     ADMIN._id = customer._id;
-    const picked = new Date(Date.UTC(2026, 11, 15));
+    /*
+     * Derived from the booking date rather than written as a literal, so the
+     * hand-picked date can never land ON the date the route would derive -- a
+     * fixed calendar date collides with it on one day of the year, and the
+     * assertion below is precisely that the two differ.
+     */
+    const picked = new Date(defaultDispatchDate(CONFIRMED_AT).getTime() + 10 * 86_400_000);
     await makeUndatedLine(customer._id, {
       lineSeq: 0, scheduledDate: picked, scheduledBy: customer._id,
     });
@@ -186,9 +201,9 @@ describe('raising a PO through PUT /orders/:orderId/po', () => {
     });
 
     const [deskPicked, derived] = await Order.find({ orderId: ORDER_ID }).sort({ lineSeq: 1 }).lean();
-    assert.equal(ymd(deskPicked.scheduledDate), '2026-12-15', 'the human choice survived');
+    assert.equal(ymd(deskPicked.scheduledDate), ymd(picked), 'the human choice survived');
     assert.ok(derived.scheduledDate, 'and the undated line was still dated');
-    assert.notEqual(ymd(derived.scheduledDate), '2026-12-15');
+    assert.notEqual(ymd(derived.scheduledDate), ymd(picked));
   });
 
   test('a cancelled line is not given a dispatch date', async () => {

@@ -409,7 +409,7 @@ export const createUser = async (req, res, next) => {
       user: user || null,
       company: company || null,
       role: requestedRole,
-      customerCategory: customerCategory === 'MSIL' ? 'MSIL' : 'Customer',
+      customerCategory: ['MSIL', 'TATA'].includes(customerCategory) ? customerCategory : 'Customer',
       status: status || 'Active',
       // Keyed by configured brands only — see mergeBrandAccess().
       ...(brandAccess ? { brandAccess: mergeBrandAccess(null, brandAccess) } : {}),
@@ -481,8 +481,8 @@ export const updateUser = async (req, res, next) => {
 
     // The two legacy spellings stay accepted so an integration still sending
     // them does not start failing; anything else is a typo worth rejecting.
-    if (updates.customerCategory && !['MSIL', 'Customer', 'Regular Customer', 'Non-MSIL'].includes(updates.customerCategory)) {
-      return res.status(400).json({ success: false, message: 'Invalid customer category. Use "MSIL" or "Customer".' });
+    if (updates.customerCategory && !['MSIL', 'Customer', 'Regular Customer', 'Non-MSIL', 'TATA'].includes(updates.customerCategory)) {
+      return res.status(400).json({ success: false, message: 'Invalid customer category. Use "MSIL", "TATA" or "Customer".' });
     }
 
     /**

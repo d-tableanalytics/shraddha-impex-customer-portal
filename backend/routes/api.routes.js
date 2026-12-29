@@ -1,5 +1,10 @@
 import express from 'express';
-import { recordStockMovement } from '../utils/dualWrite.js';
+// The CENTRAL reservation primitive. This route used to move stock with a
+// hand-rolled $inc of its own; it now takes the same path every other booking
+// takes, so one function decides what a reservation is and posts its movement.
+import { reserveStock } from '../utils/stockLedger.js';
+import { recordAudit } from '../utils/auditLog.js';
+import { defaultDispatchDate } from '../utils/dispatchDate.js';
 import mongoose from 'mongoose';
 import { createProductModel } from '../models/Product.js';
 import { canonicalBrand } from '../utils/brandRegistry.js';
@@ -113,22 +118,30 @@ router.post('/orders', protect, authorize(PERMISSIONS.CREATE_ORDER), async (req,
    * or a full Mongoose transaction block if MongoDB replica set is available.
    */
   const session = await mongoose.startSession();
-  // Filled inside the transaction, posted to the ledger after it commits — so a
-  // rolled-back booking can never leave a movement claiming stock moved.
-  let ledgerRecord = null;
 
   try {
     session.startTransaction();
 
     const { brand, skuCode, requestedQty, email, poNumber, remarks, company } = req.body;
+    // Generated up front: the ledger movement and the audit entry both quote it.
+    const orderId = `SHR-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    // Validation refusals end the transaction they opened. Nothing has been
+    // written at this point, so no reservation can strand either way; an
+    // abandoned session is simply a resource nobody freed.
+    const refuse = async (message) => {
+      await session.abortTransaction().catch(() => {});
+      session.endSession();
+      return res.status(400).json({ success: false, message });
+    };
 
     if (!brand || !skuCode || !requestedQty || requestedQty <= 0) {
-      return res.status(400).json({ success: false, message: 'Brand, SKU, and positive quantity are required.' });
+      return refuse('Brand, SKU, and positive quantity are required.');
     }
 
     const Model = getProductModel(brand);
     if (!Model) {
-      return res.status(400).json({ success: false, message: `Invalid brand: ${brand}` });
+      return refuse(`Invalid brand: ${brand}`);
     }
 
     // Find and update product atomically inside session
@@ -149,39 +162,38 @@ router.post('/orders', protect, authorize(PERMISSIONS.CREATE_ORDER), async (req,
       }
     }
 
-    // Recompute and update product inventory fields.
-    //
-    // ATOMIC, not read-modify-write. This was:
-    //
-    //     product.availableForSale -= requestedQty;
-    //     product.bookedQuantity   += requestedQty;
-    //     await product.save({ session });
-    //
-    // which re-sends the whole document from a value read earlier in the
-    // request, so two concurrent bookings for the same SKU each wrote their own
-    // total and one silently vanished — an oversell, and no record that it
-    // happened. The guarded $inc moves both counters in one operation and
-    // cannot commit against stock that has since gone.
-    //
-    // The check above stays exactly where it was so the 400 and its message are
-    // unchanged; this guard is what makes the decision binding.
-    const updatedProduct = await Model.findOneAndUpdate(
-      { _id: product._id, availableForSale: { $gte: requestedQty } },
-      { $inc: { availableForSale: -requestedQty, bookedQuantity: requestedQty } },
-      { new: true, session },
-    );
-    if (!updatedProduct) {
+    /*
+     * ── RESERVE THROUGH THE CENTRAL PRIMITIVE ────────────────────────────
+     *
+     * This was a hand-rolled guarded $inc with a hand-rolled ledger posting
+     * after the commit. Both were correct in isolation, and that was the
+     * problem: a second implementation of "reserve stock" drifts from the one
+     * every other booking path uses, and this one had already drifted — see
+     * the order row below.
+     *
+     * reserveStock() performs the SAME guarded $inc (available -> booked,
+     * conditional on availableForSale >= qty, so concurrent callers cannot
+     * oversell) and posts the RESERVE movement through the outbox itself. The
+     * posting now happens inside the transaction, as it does on every other
+     * path; utils/dualWrite.js is built for exactly that and never throws.
+     *
+     * The shortfall check above is untouched, so the 400 and its message are
+     * byte-for-byte what they were. A false return here means stock went
+     * between the check and the take, and gets the same answer.
+     */
+    const reserved = await reserveStock(product, requestedQty, session, {
+      workflow: 'order-create',
+      referenceType: 'booking',
+      referenceId: orderId,
+      actor: req.user,
+      req,
+    });
+    if (!reserved) {
       // Another booking took the stock between the check and the write. Same
       // message and status as the check above — a caller cannot tell which of
       // the two refused it, and does not need to.
-      throw new Error(`Insufficient stock. Available: ${Math.max(0, product.availableForSale - requestedQty)}`);
+      throw new Error(`Insufficient stock. Available: ${Math.max(0, product.availableForSale)}`);
     }
-    // Total available quantity remains unchanged as stock was just moved from available to booked
-    ledgerRecord = {
-      product: updatedProduct,
-      requestedQty,
-      bookedAfter: updatedProduct.bookedQuantity,
-    };
 
     // Whose order this is. A customer books for themselves, whatever `email`
     // says; only the desk (view_all_bookings) books on behalf of an account.
@@ -203,45 +215,86 @@ router.post('/orders', protect, authorize(PERMISSIONS.CREATE_ORDER), async (req,
       throw new Error(`This account does not have access to ${brand}.`);
     }
 
-    const orderId = `SHR-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
+    /*
+     * ── D8: THE ROW HAS TO BE A BOOKING, NOT A NOTE ABOUT ONE ────────────
+     *
+     * This route wrote `requestedQty` and nothing else, leaving `confirmedQty`
+     * at its default of 0 while real units sat in `bookedQuantity`.
+     *
+     * EVERY settlement path reads `confirmedQty` — utils/stockSettlement.js is
+     * literally `const qty = row.confirmedQty || 0`. So cancelling or expiring
+     * one of these bookings released ZERO units and the stock stayed booked
+     * for ever. Availability was understated permanently, and because
+     * `available + booked === total` still held, no integrity check could see
+     * it. That is the defect recorded as D8.
+     *
+     * The three quantity fields now carry what every other booking row carries:
+     *
+     *   requestedQty  = confirmed, for back-compat (models/Order.js says so)
+     *   bookedQty     = what the caller asked for
+     *   confirmedQty  = what stock actually covered
+     *
+     * They are all equal here, and that is not an accident: this endpoint
+     * refuses a shortfall outright (the 400 above) rather than splitting the
+     * remainder into an indent. That legacy rule is DELIBERATELY left alone.
+     *
+     * `lineSeq`, `stockState` and `scheduledDate` are the other three fields a
+     * booking needs to take part in the lifecycle: the picklist sorts by
+     * lineSeq, the expiry job and settleBooking claim on stockState, and the
+     * Sales Desk shows an empty Dispatch Date cell without a scheduledDate.
+     *
+     * `status: 'Booked'` and the `SHR-` id are UNCHANGED. Both are visible in
+     * the response, both are part of what a caller may be matching on, and
+     * neither obstructs the lifecycle: the expiry job selects on
+     * `status != 'Cancelled'` and `stockState`, the PO lock keys on
+     * `poNumber`, and 'Booked' is in AMENDABLE_STATUSES.
+     */
+    const bookedAt = new Date();
     const newOrder = await Order.create([{
       brand: canonicalBrand(brand),
       user: userDoc._id,
       status: 'Booked',
       orderId,
+      lineSeq: 0,
       skuCode,
       requestedQty,
+      bookedQty: requestedQty,
+      confirmedQty: requestedQty,
+      pendingQty: 0,
+      stockState: 'reserved',
       company: company || userDoc.company,
       poNumber,
       remarks,
       emailId: userDoc.email,
-      date: new Date(),
-      orderTimestamp: new Date()
+      category: Array.isArray(product.category) ? product.category.join(', ') : (product.category || null),
+      msilCode: product.msilCode || null,
+      boxNo: product.boxNo || null,
+      vendorCode: product.vendorCode || null,
+      date: bookedAt,
+      orderTimestamp: bookedAt,
+      scheduledDate: defaultDispatchDate(bookedAt),
+      scheduledAt: bookedAt,
     }], { session });
+
+    /*
+     * The audit entry this route never wrote. 'Reservation Confirmed' is the
+     * action the Activity Log already knows how to render ("Booking
+     * confirmed", module Booking — see AUDIT_ACTIONS in
+     * modules/inventory/activity.service.js), so a booking made here reads the
+     * same as one made anywhere else rather than falling through to the
+     * catch-all. Inside the transaction: a rolled-back booking leaves no trail
+     * claiming it happened.
+     */
+    await recordAudit(
+      req.user,
+      'Reservation Confirmed',
+      `Legacy API booking ${orderId}: ${requestedQty} x ${skuCode} (${canonicalBrand(brand)}).`,
+      req,
+      { session, meta: { orderId, skuCode, brand: canonicalBrand(brand), quantity: requestedQty, source: 'POST /api/orders' } },
+    );
 
     await session.commitTransaction();
     session.endSession();
-
-    // Dual-write, after the commit. This route moved stock without ever telling
-    // the ledger, so its bookings were invisible to the Stock Ledger, the SKU
-    // Activity Log and reconciliation. Never throws (see utils/dualWrite.js).
-    if (ledgerRecord) {
-      await recordStockMovement({
-        product: ledgerRecord.product,
-        workflow: 'order-create',
-        referenceType: 'booking',
-        referenceId: newOrder[0].orderId,
-        actor: req.user,
-        req,
-        movements: [{
-          movementType: 'RESERVE',
-          quantity: ledgerRecord.requestedQty,
-          beforeQuantity: ledgerRecord.bookedAfter - ledgerRecord.requestedQty,
-          afterQuantity: ledgerRecord.bookedAfter,
-        }],
-      });
-    }
 
     res.status(201).json({ success: true, data: newOrder[0] });
   } catch (error) {

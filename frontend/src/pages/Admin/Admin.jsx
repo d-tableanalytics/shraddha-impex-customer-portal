@@ -1,6 +1,6 @@
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
-import { Users, Boxes, Store, Image as ImageIcon, Key } from "lucide-react";
+import { Users, Boxes, Store, Image as ImageIcon, Key, Mail } from "lucide-react";
 import { Card, CardHeader, CardTitle } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { useUserStore } from "../../store/userStore";
@@ -45,6 +45,13 @@ export const Admin = () => {
       icon: ImageIcon,
       path: "/admin/product-details",
       cell: ["inventory", "product_content"],
+    },
+    {
+      name: "Email Settings",
+      desc: "Turn portal emails on or off, edit templates, recipients and report schedules.",
+      icon: Mail,
+      path: "/admin/email-settings",
+      cell: ["administration", "email_settings"],
     },
     {
       name: "Inventory",

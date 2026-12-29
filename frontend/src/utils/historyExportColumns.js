@@ -1,4 +1,5 @@
 import { isMsilCustomer } from "./moq";
+import { isTataCustomer } from "./tataCustomer";
 
 /**
  * The customer and transaction columns that Booking History and Indent History
@@ -48,14 +49,19 @@ export const exportDate = (value) => {
 };
 
 /**
- * MSIL or Customer — the same two words User Management calls access levels.
+ * MSIL, TATA or Customer — the same words User Management calls access levels.
  *
  * The stored category also holds 'Regular Customer' and 'Non-MSIL' from older
- * data entry, and all three mean the same thing. Normalising here stops one
- * sheet reading 'Non-MSIL' and the next 'Customer' for two accounts that are
- * not actually different. Tolerant of case and spacing via isMsilCustomer().
+ * data entry, and all three mean the same thing as 'Customer'. Normalising
+ * here stops one sheet reading 'Non-MSIL' and the next 'Customer' for two
+ * accounts that are not actually different. Tolerant of case and spacing via
+ * isMsilCustomer() / isTataCustomer().
  */
-export const customerTypeOf = (profile) => (isMsilCustomer(profile) ? "MSIL" : "Customer");
+export const customerTypeOf = (profile) => {
+  if (isMsilCustomer(profile)) return "MSIL";
+  if (isTataCustomer(profile)) return "TATA";
+  return "Customer";
+};
 
 /**
  * The four customer fields of an export row.

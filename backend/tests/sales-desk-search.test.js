@@ -7,6 +7,12 @@
  * bookings. These pin that, the partial / any-case matching, that a real name
  * full of regex characters is matched literally, and that the fields the box
  * already searched (booking id, SKU, company, PO number) still do.
+ *
+ * Shop No. is searched BY BOTH ROUTES and the tests below pin both: the stamp
+ * on the booking's own rows, and — for rows that carry no stamp — the shop
+ * number on the customer's master record, which is what the column falls back
+ * to showing. Matching only the stamp would leave the desk unable to find rows
+ * whose Shop No. cell is plainly filled in.
  */
 
 import test, { before, after, beforeEach, describe, mock } from 'node:test';
@@ -118,8 +124,9 @@ describe('by customer name', () => {
     // unmatched search has none of either. Pinned EXACTLY rather than with a
     // subset match: the point of this test is that a search matching nothing
     // reports nothing on every tab, so a new counter appearing here unnoticed
-    // and non-zero is precisely what it exists to catch.
-    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, cancelled: 0, standaloneIndents: 0 });
+    // and non-zero is precisely what it exists to catch. `picklistRequests`
+    // joined with the MSIL picklist access tab (utils/picklistAccess.js).
+    assert.deepEqual(meta, { total: 0, pendingPo: 0, generated: 0, expired: 0, standaloneIndents: 0, picklistRequests: 0 });
   });
 
   test('regex characters are matched literally', async () => {
@@ -139,6 +146,31 @@ describe('by customer name', () => {
   });
 });
 
+describe('by shop number', () => {
+  test('the stamp on the booking, whole or partial, in any case', async () => {
+    await Order.updateMany({ orderId: nikita }, { $set: { shopNumber: 'SHOP-77/B' } });
+    assert.deepEqual((await search('SHOP-77/B')).ids, [nikita]);
+    assert.deepEqual((await search('shop-77')).ids, [nikita]);
+    assert.deepEqual((await search('77/b')).ids, [nikita]);
+  });
+
+  test('the master record, for a booking that was never stamped', async () => {
+    // Exactly the case the fallback exists for: the booking rows carry no shop
+    // number, so the column shows the customer's registered one — and the
+    // search has to find the row the column is showing.
+    await User.updateOne({ customerName: 'Nikita Traders' }, { $set: { shopNumber: 'A-12' } });
+    const rows = await Order.find({ orderId: nikita }, 'shopNumber').lean();
+    assert.ok(rows.every((r) => !r.shopNumber), 'the booking should carry no stamp of its own');
+    assert.deepEqual((await search('A-12')).ids, [nikita]);
+    assert.deepEqual((await search('a-1')).ids, [nikita]);
+  });
+
+  test('an unmatched shop number returns nothing', async () => {
+    await Order.updateMany({ orderId: om }, { $set: { shopNumber: 'G-9' } });
+    assert.deepEqual((await search('G-99')).ids, []);
+  });
+});
+
 describe('the fields it already searched', () => {
   test('booking id, SKU, stamped company and PO number', async () => {
     await Order.updateMany({ orderId: om }, { $set: { poNumber: 'PO-OM-4471' } });
@@ -150,39 +182,5 @@ describe('the fields it already searched', () => {
 
   test('no search lists every booking', async () => {
     assert.deepEqual((await search('')).ids, [sharma, nikita, om].sort());
-  });
-});
-
-describe('by Shop No.', () => {
-  test('the customer profile shop number finds that customer’s bookings', async () => {
-    await User.updateOne({ customerName: 'Nikita Traders' }, { $set: { shopNumber: 'SHOP-77B' } });
-    assert.deepEqual((await search('shop-77')).ids, [nikita]);
-  });
-
-  test('the shop number stamped on the booking finds it too', async () => {
-    await Order.updateMany({ orderId: om }, { $set: { shopNumber: 'G-14' } });
-    assert.deepEqual((await search('g-14')).ids, [om]);
-  });
-});
-
-describe('cancelled bookings', () => {
-  test('stay listed, flagged, in their own tab and out of Pending PO', async () => {
-    await Order.updateMany({ orderId: nikita }, { $set: { status: 'Cancelled' } });
-    const all = await search('');
-    assert.equal(all.meta.total, 3);
-    assert.equal(all.meta.cancelled, 1);
-    assert.equal(all.meta.pendingPo, 2);
-    assert.equal(all.data.find((b) => b.orderId === nikita).cancelled, true);
-    assert.equal(all.data.find((b) => b.orderId === sharma).cancelled, false);
-    assert.deepEqual((await search('', 'cancelled')).ids, [nikita]);
-    assert.ok(!(await search('', 'pending')).ids.includes(nikita));
-    assert.ok(!(await search('', 'expired')).ids.includes(nikita));
-  });
-
-  test('an expiry-job cancellation is Expired, not Cancelled', async () => {
-    await Order.updateMany({ orderId: om }, { $set: { status: 'Cancelled', autoCancelledAt: new Date() } });
-    const all = await search('');
-    assert.equal(all.meta.cancelled, 0);
-    assert.deepEqual((await search('', 'expired')).ids, [om]);
   });
 });

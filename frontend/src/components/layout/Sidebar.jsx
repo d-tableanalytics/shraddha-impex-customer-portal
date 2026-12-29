@@ -33,6 +33,7 @@ import {
   ListChecks,
   CalendarClock,
   Shuffle,
+  Mail,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { useUIStore } from "../../store/uiStore";
@@ -57,6 +58,8 @@ const ICONS = {
   GaugeCircle, Upload, Images, Tags, Store, ShieldCheck, LayoutGrid, Key, BarChart3,
   // Indent Stock Assignment.
   Shuffle,
+  // Admin → Email Settings.
+  Mail,
   // Work Queue.
   ListChecks,
   // Upcoming Stock (utils/navigation.js).

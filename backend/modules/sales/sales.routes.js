@@ -1,10 +1,13 @@
 import express from 'express';
 import {
-  getBookings, getBookingDetail, getBookingHistory, updateBookingItems, raisePo,
+  getBookings, getBookingDetail, getBookingHistory, getBookingPicklist,
+  updateBookingItems, raisePo,
   reorderBookingLines, updateBookingDetails,
   getBookingPricing, setBookingPricing, setBookingManualPricing,
   setBookingSupplyDate, convertHeldIndent, cancelHeldIndent,
   updateBookingIndentLine, deleteBookingIndentLine,
+  getPicklistRequests, decidePicklistRequestLine,
+  getTataDispatches,
 } from './sales.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
@@ -17,9 +20,25 @@ const router = express.Router();
 router.use(protect);
 
 router.get('/bookings', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookings);
+// Every Tata booking's partial-dispatch position — what is due, overdue and
+// unscheduled — on the desk's Tata Dispatches tab. Read-only, the desk's gate.
+router.get('/tata-dispatches', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getTataDispatches);
 router.get('/bookings/:orderId', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingDetail);
 // The booking's full history (Sales Desk "Action"). Read-only, same gate as the detail.
 router.get('/bookings/:orderId/history', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingHistory);
+
+/**
+ * The picklist. Read-only, and refused unless a PO has actually been raised.
+ *
+ * VIEW_ALL_BOOKINGS — the desk's own gate, the same one the booking detail
+ * carries. A picklist shows nothing the detail does not; what it adds is the
+ * assertion that these units may be PICKED, which is why the PO check lives in
+ * the handler rather than in a permission. See picklist.service.js: the three
+ * refusals (no PO, cancelled, expired) apply to every caller, wildcard
+ * included, because they are statements about the booking and not about who
+ * is asking.
+ */
+router.get('/bookings/:orderId/picklist', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getBookingPicklist);
 
 router.put(
   '/bookings/:orderId/items',
@@ -89,6 +108,18 @@ router.put(
 const MAY_DECIDE_INDENT = [authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), authorize(PERMISSIONS.ASSIGN_INDENT_STOCK)];
 router.post('/indents/:id/convert', ...MAY_DECIDE_INDENT, convertHeldIndent);
 router.post('/indents/:id/cancel', ...MAY_DECIDE_INDENT, cancelHeldIndent);
+
+/**
+ * MSIL picklist access requests (utils/picklistAccess.js). Reading them is the
+ * desk's view key; deciding one is the same authority as saving the Supply Date
+ * that closed the picklist in the first place.
+ */
+router.get('/bookings/:orderId/picklist-requests', authorize(PERMISSIONS.VIEW_ALL_BOOKINGS), getPicklistRequests);
+router.post(
+  '/picklist-requests/:requestId/lines/:skuCode/decision',
+  authorize(PERMISSIONS.EDIT_BOOKING_PRE_PO, PERMISSIONS.OVERRIDE_PO_LOCK),
+  decidePicklistRequestLine,
+);
 
 /**
  * Rearrange the SKU lines to match the customer's actual PO.

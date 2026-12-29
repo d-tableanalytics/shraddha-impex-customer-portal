@@ -4,6 +4,7 @@ import {
 } from '../../utils/bookingLock.js';
 import { lineAmount, labelForPriceType, normalisePriceType, asPrice } from '../../config/pricing.js';
 import { bifurcateRows } from '../../utils/bookingBifurcation.js';
+import { poStatusOf } from '../../utils/poStatus.js';
 
 /**
  * Turning Order rows into the booking object the sales desk renders.
@@ -58,16 +59,19 @@ export const currentBoxNumbers = async (rows) =>
  * @returns {Promise<{ boxNumbers: Map, msilCodes: Map }>}
  */
 export const currentProductFacts = async (rows) => {
-  const empty = { boxNumbers: new Map(), msilCodes: new Map() };
+  const empty = { boxNumbers: new Map(), msilCodes: new Map(), productNames: new Map() };
   const skus = [...new Set((rows || []).map((r) => r.skuCode).filter(Boolean))];
   if (skus.length === 0) return empty;
   const products = await Product.find(
     { skuCode: { $in: skus } },
-    'skuCode brand boxNo msilCode',
+    'skuCode brand boxNo msilCode description',
   ).lean();
   return {
     boxNumbers: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.boxNo || null])),
     msilCodes: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.msilCode || null])),
+    // The product master's name, for screens that list a line by name (the
+    // partial-picklist dialog). Same document, same query.
+    productNames: new Map(products.map((p) => [boxKey(p.skuCode, p.brand), p.description || null])),
   };
 };
 
@@ -202,6 +206,8 @@ export const shapeBooking = (
     // Current MSIL codes, from currentProductFacts(). Empty (the default) falls
     // back to each row's stamped value, which is the pre-existing behaviour.
     msilCodes = new Map(),
+    // Product names, from currentProductFacts(). Absent: null names.
+    productNames = new Map(),
   } = {},
 ) => {
   const first = rows[0];
@@ -271,15 +277,17 @@ export const shapeBooking = (
     statusLabel: expiry.autoCancelled ? 'Expired' : first.status,
     status: first.status,
     /**
-     * CALLED OFF BY A PERSON — every line Cancelled, and not by the PO-expiry
-     * job (that one is `expiry.autoCancelled`, shown as Expired). Its own flag
-     * because `status` above is overwritten by the lock state spread below
-     * ('PO Pending' / 'PO Generated'), which is why the desk only ever showed
-     * those two and a cancelled booking looked pending.
+     * Where the booking stands with its PO, in the four words every screen
+     * shows: PO Generated / PO Expired / Cancelled / PO Pending.
+     *
+     * Derived by the SAME helper Booking History's endpoint uses, so the desk
+     * and the history cannot disagree about one booking — and so that "a
+     * person cancelled this" and "the deadline lapsed" stay distinguishable,
+     * which neither `status` (both are stored 'Cancelled') nor
+     * `expiry.expired` (true for either, once a week has passed) can do on
+     * its own. See utils/poStatus.js.
      */
-    cancelled: rows.length > 0
-      && rows.every((r) => r.status === 'Cancelled')
-      && !expiry.autoCancelled,
+    poStatus: poStatusOf(rows),
     remarks: first.remarks || null,
     emailId: first.emailId || null,
     phoneNumber: first.phoneNumber || null,
@@ -389,6 +397,7 @@ export const shapeBooking = (
         return boxNumbers.has(key) ? boxNumbers.get(key) : (r.boxNo || null);
       })(),
       brand: r.brand,
+      productName: productNames.get(boxKey(r.skuCode, r.brand)) || null,
       category: r.category || null,
       bookedQty: r.bookedQty || 0,
       confirmedQty: r.confirmedQty || 0,
@@ -421,6 +430,32 @@ export const shapeBooking = (
         statusAt: a.statusAt || null,
         cancelledAt: a.cancelledAt || null,
         cancellationReason: a.cancellationReason || null,
+        // 'split': a Tata partial picklist carved from this line's own
+        // confirmedQty, not stock that arrived later — see
+        // modules/sales/partialPicklist.service.js. Absent on every entry
+        // written before this field; the frontend treats that as 'inward'.
+        source: a.source || 'inward',
+        requestedDispatchDate: a.requestedDispatchDate || null,
+        remarks: a.remarks || null,
+        // Who drew a partial picklist (its creation time is `at`).
+        createdByName: a.createdByName || null,
+      })),
+      // Ready to Dispatch → Picklist → Dispatched entries, each drawn from one
+      // arrival of this line (utils/dispatchBatches.js). Entries of one
+      // picklist share `at`.
+      dispatches: (r.dispatches || []).map((d) => ({
+        seq: d.seq,
+        quantity: d.quantity,
+        at: d.at,
+        arrivalKind: d.arrivalKind,
+        arrivalSeq: d.arrivalSeq ?? null,
+        status: d.status || 'Ready for Dispatch',
+        statusAt: d.statusAt || null,
+        dispatchedAt: d.dispatchedAt || null,
+        createdByName: d.createdByName || null,
+        remarks: d.remarks || null,
+        cancelledAt: d.cancelledAt || null,
+        cancellationReason: d.cancellationReason || null,
       })),
       // The rate this customer was given for this line and what it comes to.
       // Present only when the viewer may see pricing; absent, not zeroed, so a

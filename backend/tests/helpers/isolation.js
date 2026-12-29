@@ -83,9 +83,33 @@ export const forceSynchronousLedger = () => {
   process.env.IMS_LEDGER_POSTING = 'sync';
 };
 
+/**
+ * NO MAIL LEAVES THIS PROCESS, whatever `.env` says.
+ *
+ * `utils/mailer.js` calls `dotenv.config()` at module scope, and the
+ * repository's `.env` carries REAL SMTP credentials. A test that reaches
+ * `sendEmail` without mocking the module — a new one, or an existing one whose
+ * call path grew a notification — would send a genuine email to whatever
+ * address its own fixture happened to use.
+ *
+ * `dotenv` never overwrites a variable that is already set, so setting the host
+ * here, before anything imports the mailer, wins over the file. The value is
+ * the one `sendEmail` already recognises as "not configured", so it takes its
+ * DEV MAIL SIMULATOR branch and prints instead of sending.
+ *
+ * Same reasoning as the connection fence above: a mocked mailer in each test is
+ * a convention, and a convention is not a control.
+ */
+export const forceMailSimulator = () => {
+  process.env.SMTP_HOST = 'smtp.example.com';
+  process.env.SMTP_USER = '';
+  process.env.SMTP_PASS = '';
+};
+
 enforceIsolatedDatabase();
 forceSynchronousLedger();
+forceMailSimulator();
 
 export default {
-  enforceIsolatedDatabase, forceSynchronousLedger, isIsolated, hostsOf,
+  enforceIsolatedDatabase, forceSynchronousLedger, forceMailSimulator, isIsolated, hostsOf,
 };

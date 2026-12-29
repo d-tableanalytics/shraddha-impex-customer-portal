@@ -12,8 +12,17 @@ import {
   getBookingQuantityHistory,
   scheduleBooking,
   updateAllocationBatchStatus,
+  getPicklistAccess,
+  requestPicklistAccess,
+  getPartialPicklistView,
+  postPartialPicklist,
+  patchPartialPicklist,
+  deletePartialPicklist,
 } from './order.controller.js';
 import { updateBookingItems } from '../sales/sales.controller.js';
+import {
+  postDispatchPicklists, putDispatchPicklistStatus, deleteDispatchPicklist,
+} from '../sales/dispatchPicklist.controller.js';
 import { protect } from '../../middlewares/auth.js';
 import { authorize } from '../../middlewares/rbac.js';
 import { auditLogger } from '../../middlewares/auditLogger.js';
@@ -55,6 +64,65 @@ router.put(
   updateAllocationBatchStatus,
 );
 
+// Tata customers only: carve a booking's own reserved quantity into a partial
+// picklist, dispatched on its own schedule, without releasing the rest. See
+// modules/sales/partialPicklist.service.js. Its own permission, narrower than
+// manage_orders, so a Super Admin can grant exactly this — and it grants ONLY
+// this: moving a picklist to Dispatched/Delivered is the allocation-status
+// route above (manage_orders), cancelling the booking is manage_orders, and
+// stock adjustments are the inventory module's own keys.
+const canGeneratePartialPicklist = authorize('generate_partial_picklist');
+router.get('/booking/:orderId/partial-picklist', protect, canGeneratePartialPicklist, getPartialPicklistView);
+router.post(
+  '/booking/:orderId/partial-picklist',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Generate Partial Picklist'),
+  postPartialPicklist,
+);
+router.patch(
+  '/booking/:orderId/partial-picklist',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Update Partial Picklist'),
+  patchPartialPicklist,
+);
+router.delete(
+  '/booking/:orderId/partial-picklist/:lineId/:seq',
+  protect,
+  canGeneratePartialPicklist,
+  auditLogger('Cancel Partial Picklist'),
+  deletePartialPicklist,
+);
+
+// Ready to Dispatch → Picklist → Dispatched, every customer type: generate
+// picklists from arrivals marked Ready for Dispatch, confirm their dispatch,
+// cancel one not yet dispatched. Same key as every other stage change of a
+// booking or its allocations (manage_orders); staff only. No stock moves. See
+// modules/sales/dispatchPicklist.service.js.
+const canManageOrders = authorize('manage_orders');
+router.post(
+  '/booking/:orderId/dispatch-picklists',
+  protect,
+  canManageOrders,
+  auditLogger('Generate Dispatch Picklist'),
+  postDispatchPicklists,
+);
+router.put(
+  '/booking/:orderId/dispatch-picklists/status',
+  protect,
+  canManageOrders,
+  auditLogger('Update Dispatch Picklist Status'),
+  putDispatchPicklistStatus,
+);
+router.delete(
+  '/booking/:orderId/dispatch-picklists',
+  protect,
+  canManageOrders,
+  auditLogger('Cancel Dispatch Picklist'),
+  deleteDispatchPicklist,
+);
+
 // The customer's own lifecycle timeline. Not behind manage_orders — the
 // handler applies the ownership rule and gives staff the notification log.
 router.get('/booking/:orderId/timeline', protect, canReadOrders, getBookingStatusTimeline);
@@ -62,6 +130,12 @@ router.get('/booking/:orderId/timeline', protect, canReadOrders, getBookingStatu
 // Who changed the quantities, when, and to what. Same ownership rule as the
 // timeline above — the handler applies it.
 router.get('/booking/:orderId/quantity-history', protect, canReadOrders, getBookingQuantityHistory);
+
+// MSIL picklist access after the Supply Date (utils/picklistAccess.js). The
+// customer's own booking only - the handlers apply the timeline's ownership
+// rule. Staff get `applies: false` and are never restricted.
+router.get('/booking/:orderId/picklist-access', protect, canReadOrders, getPicklistAccess);
+router.post('/booking/:orderId/picklist-access/request', protect, canReadOrders, requestPicklistAccess);
 
 /*
  * Set the expected availability date on a booking's SKU lines, and email the

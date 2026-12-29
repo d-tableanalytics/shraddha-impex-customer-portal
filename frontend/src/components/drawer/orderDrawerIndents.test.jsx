@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 /**
  * The booking drawer's indent list.
@@ -21,6 +21,7 @@ vi.mock("../../services/api", () => ({
 }));
 
 import { OrderHistory } from "../../pages/OrderHistory/OrderHistory";
+import { BookingDetailPage } from "../../pages/OrderHistory/BookingDetailPage";
 import { useUserStore } from "../../store/userStore";
 import { useOrderHistoryStore } from "../../store/orderHistoryStore";
 import { useCartStore, PENDING_FRESH_MS } from "../../store/cartStore";
@@ -35,8 +36,24 @@ const ORDERS = [
 
 const pendingCalls = () => api.get.mock.calls.filter(([url]) => url === "/reservations/pending");
 const booking = (id) => useOrderHistoryStore.getState().allOrders.find((o) => o.orderNumber === id);
-const open = (id) => act(() => useOrderHistoryStore.getState().setSelectedOrder(booking(id)));
-const close = () => act(() => useOrderHistoryStore.getState().setSelectedOrder(null));
+
+/*
+ * A booking is its own PAGE now, so opening one is a navigation and closing it
+ * is the Back control — not `setSelectedOrder` behind the list's back. The
+ * question this file asks is unchanged: does opening a booking download every
+ * pending indent again. Going through the real route is what makes the answer
+ * mean anything, because the list the page reuses is the one the LIST screen
+ * loaded, and the two are now separate mounts.
+ */
+const open = async (id) => {
+  fireEvent.click(screen.getByText(id));
+  // Twice over: the page's heading and the record view's.
+  await screen.findAllByText(`Booking ${id}`);
+};
+const close = async () => {
+  fireEvent.click(screen.getByText("Back to Booking History"));
+  await screen.findByText("Track, search and manage bookings in one place.");
+};
 
 describe("the booking drawer's indents", () => {
   let now;
@@ -59,7 +76,14 @@ describe("the booking drawer's indents", () => {
   afterEach(() => vi.restoreAllMocks());
 
   const renderPage = async () => {
-    render(<MemoryRouter><OrderHistory /></MemoryRouter>);
+    render(
+      <MemoryRouter initialEntries={["/orders/history"]}>
+        <Routes>
+          <Route path="/orders/history" element={<OrderHistory />} />
+          <Route path="/orders/history/:orderNumber" element={<BookingDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
     await waitFor(() => expect(booking("BO-2026-000002")).toBeTruthy());
     await waitFor(() => expect(useCartStore.getState().pendingLoaded).toBe(true));
   };
@@ -68,11 +92,11 @@ describe("the booking drawer's indents", () => {
     await renderPage();
     expect(pendingCalls()).toHaveLength(1); // the page's own load
 
-    open("BO-2026-000001");
-    close();
-    open("BO-2026-000002");
-    close();
-    open("BO-2026-000001");
+    await open("BO-2026-000001");
+    await close();
+    await open("BO-2026-000002");
+    await close();
+    await open("BO-2026-000001");
     await new Promise((r) => setTimeout(r, 20));
     expect(pendingCalls()).toHaveLength(1);
   });
@@ -80,13 +104,13 @@ describe("the booking drawer's indents", () => {
   test("a list older than the freshness window is read again on open", async () => {
     await renderPage();
     now += PENDING_FRESH_MS + 1;
-    open("BO-2026-000001");
+    await open("BO-2026-000001");
     await waitFor(() => expect(pendingCalls()).toHaveLength(2));
   });
 
   test("cancelling a booking from the drawer re-reads the indents", async () => {
     await renderPage();
-    open("BO-2026-000001");
+    await open("BO-2026-000001");
     fireEvent.click(await screen.findByText("Cancel booking"));
     const confirm = (await screen.findAllByText("Cancel booking")).at(-1);
     fireEvent.click(confirm);

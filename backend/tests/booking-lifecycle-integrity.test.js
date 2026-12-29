@@ -543,7 +543,9 @@ describe("a cancelled or expired booking's open indent", () => {
     await runPoSettlement();
 
     const indent = await Reservation.findOne({ indentNumber: id.replace(/^BO-/, 'PI-') }).lean();
-    assert.equal(indent.status, 'Cancelled');
+    // 'Expired', not 'Cancelled': the deadline closed it, not a person
+    // (poExpiryJob passes closeIndentAs: 'Expired').
+    assert.equal(indent.status, 'Expired');
     assert.match(indent.cancellationReason, /expired: no PO raised within 7 days/);
     const audit = await AuditLog.findOne({ action: 'Booking Auto-Cancelled (No PO)' }).lean();
     assert.deepEqual(audit.meta.indentsClosed, [{ skuCode: 'K-EXP-IND', indentNumber: indent.indentNumber, quantity: 3 }]);

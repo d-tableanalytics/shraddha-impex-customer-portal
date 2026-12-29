@@ -16,7 +16,9 @@ vi.mock("../../services/sales", () => ({ salesApi: api }));
 vi.mock("../../store/userStore", () => ({
   useUserStore: () => ({ user: { role: "Sales", permissions: ["view_all_bookings"] } }),
 }));
-// The review drawer is not under test and pulls in half the app.
+// The review drawer is not under test and pulls in half the app. The desk no
+// longer renders it — a booking is its own page — but SalesBookingPage, whose
+// path helper the desk imports, does.
 vi.mock("../../components/drawer/SalesBookingDrawer", () => ({ SalesBookingDrawer: () => null }));
 
 import { SalesDesk } from "./SalesDesk";
@@ -55,6 +57,14 @@ const respond = ({ search = "" } = {}) => {
 };
 
 const box = () => screen.getByLabelText("Search bookings");
+
+/*
+ * Where the desk has sent the reader. Opening a booking is a NAVIGATION now —
+ * to the booking's own page — not a panel over this table, so that is what
+ * these tests watch instead of the store's `selected`.
+ */
+let here = { pathname: "", search: "" };
+const Where = () => { here = useLocation(); return null; };
 
 describe("Sales Desk search", () => {
   beforeEach(() => {
@@ -167,11 +177,11 @@ describe("Sales Desk Action", () => {
     expect(screen.getAllByRole("button", { name: /^View history for/ })).toHaveLength(2);
   });
 
-  test("View Details opens the booking for review, not its history", async () => {
-    render(<SalesDesk />);
+  test("View Details opens the booking's own page, not its history", async () => {
+    render(<><SalesDesk /><Where /></>);
     await screen.findByText("Nikita Traders");
     fireEvent.click(screen.getByRole("button", { name: "View details for BO-2026-000102" }));
-    expect(useSalesStore.getState().selected?.orderId).toBe("BO-2026-000102");
+    await waitFor(() => expect(here.pathname).toBe("/sales/bookings/BO-2026-000102"));
     expect(useSalesStore.getState().historyFor).toBeNull();
     expect(api.getHistory).not.toHaveBeenCalled();
   });
@@ -188,10 +198,10 @@ describe("Sales Desk Action", () => {
     expect(useSalesStore.getState().selected).toBeNull();
   });
 
-  test("clicking the row still opens the booking for review", async () => {
-    render(<SalesDesk />);
+  test("clicking the row still opens the booking", async () => {
+    render(<><SalesDesk /><Where /></>);
     fireEvent.click((await screen.findByText("Nikita Traders")).closest("tr"));
-    expect(useSalesStore.getState().selected?.orderId).toBe("BO-2026-000102");
+    await waitFor(() => expect(here.pathname).toBe("/sales/bookings/BO-2026-000102"));
     expect(useSalesStore.getState().historyFor).toBeNull();
     expect(api.getHistory).not.toHaveBeenCalled();
   });
@@ -202,9 +212,6 @@ describe("Sales Desk Action", () => {
  * comes back to `?booking=<id>&editDetails=1&customer=<new id>`.
  */
 describe("Sales Desk booking links", () => {
-  let search = null;
-  const Where = () => { search = useLocation().search; return null; };
-
   beforeEach(() => {
     vi.clearAllMocks();
     queryClient.clear();
@@ -213,19 +220,22 @@ describe("Sales Desk booking links", () => {
     api.getBooking.mockImplementation(async (orderId) => ({ ...ALL[0], orderId, indent: { lines: [] } }));
   });
 
-  test("reopens the booking and asks the drawer for Edit Details with the new customer", async () => {
+  /* The link is forwarded to the booking's own page, which is the one place
+     that decides what opening a booking means. `editDetails`/`customer` ride
+     along, because that is how "+ Add Customer" returns to the form. */
+  test("forwards to the booking's page, carrying the Edit Details request", async () => {
     render(<><SalesDesk /><Where /></>, "/sales-desk?booking=BO-2026-000101&editDetails=1&customer=c9");
 
-    await waitFor(() => expect(useSalesStore.getState().selected?.orderId).toBe("BO-2026-000101"));
-    expect(api.getBooking).toHaveBeenCalledWith("BO-2026-000101");
-    expect(useSalesStore.getState().detailsIntent).toEqual({ orderId: "BO-2026-000101", customerId: "c9" });
-    // Read once: a reload does not reopen it.
-    await waitFor(() => expect(search).toBe(""));
+    await waitFor(() => expect(here.pathname).toBe("/sales/bookings/BO-2026-000101"));
+    expect(new URLSearchParams(here.search).get("editDetails")).toBe("1");
+    expect(new URLSearchParams(here.search).get("customer")).toBe("c9");
+    // The desk itself never opened it.
+    expect(api.getBooking).not.toHaveBeenCalled();
   });
 
-  test("a plain booking link opens the booking without the form", async () => {
-    render(<SalesDesk />, "/sales-desk?booking=BO-2026-000102");
-    await waitFor(() => expect(useSalesStore.getState().selected?.orderId).toBe("BO-2026-000102"));
-    expect(useSalesStore.getState().detailsIntent).toBeNull();
+  test("a plain booking link forwards without the form", async () => {
+    render(<><SalesDesk /><Where /></>, "/sales-desk?booking=BO-2026-000102");
+    await waitFor(() => expect(here.pathname).toBe("/sales/bookings/BO-2026-000102"));
+    expect(here.search).toBe("");
   });
 });

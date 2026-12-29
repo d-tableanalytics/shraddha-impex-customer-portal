@@ -251,6 +251,85 @@ const orderSchema = new mongoose.Schema({
       cancelledAt: { type: Date, default: null },
       cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
       cancellationReason: { type: String, default: null },
+      /**
+       * ── WHERE THIS BATCH'S QUANTITY CAME FROM ───────────────────────────
+       *
+       * 'inward' (the default, and every entry that predates this field):
+       * stock that arrived LATER against an open indent and was allocated
+       * onto this line (indentAssignment.service.js) — `confirmedQty` was
+       * INCREASED by the allocation's quantity, and cancelling it releases
+       * the units back to general inventory and reopens the indent.
+       *
+       * 'split': a batch carved out of a line's OWN confirmedQty that was
+       * already fully reserved for the customer at booking time — the Tata
+       * "generate a partial picklist" flow (modules/sales/partialPicklist
+       * .service.js). `confirmedQty` is NOT touched by a split batch; it is
+       * always the full quantity booked. Cancelling a split batch touches no
+       * stock and no indent — the units simply stop being counted against
+       * this batch, which is what makes them eligible for the NEXT picklist
+       * under the same booking rather than general availableForSale (see
+       * eligibleQty() in modules/sales/picklist.service.js, which already
+       * subtracts every live allocation regardless of its source).
+       */
+      source: { type: String, enum: ['inward', 'split'], default: 'inward' },
+      // Set only on a 'split' batch. When the customer asked for these units
+      // to go out, and anything staff noted about the request. Optional on
+      // the schema — generatePartialPicklist() is what actually requires it.
+      requestedDispatchDate: { type: Date, default: null },
+      remarks: { type: String, default: null },
+      // Set only on a 'split' batch: who drew the partial picklist. Its
+      // creation time is `at`; its reference is derived (picklistReference
+      // in utils/tataDispatch.js) so it can never collide.
+      createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdByName: { type: String, default: null },
+      // Set only on a 'split' batch once it has been moved to Dispatched: the
+      // customer's partial-dispatch email (notifyPartialDispatch in
+      // modules/sales/partialPicklist.service.js). `dispatchMailAt` is the
+      // claim, stamped on the batch's first live entry BEFORE anything is
+      // sent, so a repeated or racing status request can never send a second
+      // mail; `dispatchMailState` is how it went ('pending' | 'sent' |
+      // 'failed' | 'skipped'). Absent until then — no default, so no other
+      // allocation changes shape.
+      dispatchMailAt: { type: Date },
+      dispatchMailState: { type: String },
+    }],
+    default: undefined,
+  },
+
+  /**
+   * DISPATCH PICKLISTS (Ready to Dispatch → Picklist → Dispatched), every
+   * customer type. Each entry is one SKU's share of one picklist — entries of
+   * one picklist share `at` — drawn from ONE arrival of this line: its
+   * booking-time stock ('booking'), one inward allocation ('inward') or one
+   * Tata partial dispatch ('split'); `arrivalSeq` = that allocation's seq. See utils/dispatchBatches.js and
+   * modules/sales/dispatchPicklist.service.js.
+   *
+   * Kept apart from `allocations` deliberately: these units are already held
+   * by the line, so nothing here adds to confirmedQty, releases stock or
+   * touches an indent. Generating, dispatching and cancelling write no ledger
+   * row. Undefined on lines that never had one.
+   */
+  dispatches: {
+    type: [{
+      _id: false,
+      seq: { type: Number, required: true },
+      quantity: { type: Number, required: true, min: 1 },
+      at: { type: Date, required: true },
+      arrivalKind: { type: String, enum: ['booking', 'inward', 'split'], required: true },
+      arrivalSeq: { type: Number, default: null },
+      // 'Ready for Dispatch' (picklist generated) → 'Dispatched' → 'Delivered';
+      // 'Cancelled' while not yet dispatched.
+      status: { type: String, default: 'Ready for Dispatch' },
+      statusAt: { type: Date, default: null },
+      statusBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      dispatchedAt: { type: Date, default: null },
+      dispatchedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      createdByName: { type: String, default: null },
+      remarks: { type: String, default: null },
+      cancelledAt: { type: Date, default: null },
+      cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      cancellationReason: { type: String, default: null },
     }],
     default: undefined,
   },

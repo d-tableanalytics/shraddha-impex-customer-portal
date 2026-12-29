@@ -117,6 +117,24 @@ export const onIndentConverted = (handler, { throttleMs = STOCK_REFRESH_THROTTLE
   };
 };
 
+/**
+ * SKU prices changed in Inventory (one SKU, or a pricing import).
+ *
+ * The handler is given { skuCodes, brands, source } — never amounts. Like the
+ * other events it is a HINT: a listener re-reads its quote or booking. Only the
+ * booking desk receives it. Throttled by default, since an import announces one
+ * event per chunk. Returns an unsubscribe function.
+ */
+export const onPricesUpdated = (handler, { throttleMs = STOCK_REFRESH_THROTTLE_MS } = {}) => {
+  const s = socket || initSocket();
+  const listener = throttleMs > 0 ? throttleTrailing(handler, throttleMs) : handler;
+  s.on('pricing:updated', listener);
+  return () => {
+    s.off('pricing:updated', listener);
+    listener.cancel?.();
+  };
+};
+
 export const onStockUpdated = (handler, { throttleMs = STOCK_REFRESH_THROTTLE_MS } = {}) => {
   const s = socket || initSocket();
   const listener = throttleMs > 0 ? throttleTrailing(handler, throttleMs) : handler;

@@ -44,15 +44,42 @@ export const BOOKING_LIFECYCLE = [
 export const TERMINAL_STATUSES = ["Cancelled"];
 
 /**
+ * Statuses in which a booking is CLOSED — nothing more will happen to it, and
+ * nothing more may be done to it.
+ *
+ * Wider than TERMINAL_STATUSES on purpose, and NOT a replacement for it:
+ * `bookingStatusOf` uses that one to decide which of a booking's order-row
+ * statuses are still live, and 'Expired' is not a stored Order status, so
+ * adding it there would be meaningless. It IS what a STANDALONE booking
+ * reports — such a booking has no order rows at all and takes its status from
+ * its indent (backend/modules/sales/standaloneBookings.js).
+ *
+ * Use this to decide whether to offer an action. Use TERMINAL_STATUSES to
+ * decide what a set of order rows adds up to.
+ */
+export const CLOSED_BOOKING_STATUSES = ["Cancelled", "Expired"];
+
+/** Is this booking closed to further action? */
+export const isClosedBooking = (status) => CLOSED_BOOKING_STATUSES.includes(status);
+
+/**
  * The statuses in which a booking's ITEMS may still be changed.
  *
  * MIRRORS `AMENDABLE_STATUSES` in backend/utils/bookingLock.js, which is the
- * authority — it refuses the write whatever this says. Amendment stops at the
- * warehouse door: a booking still being prepared can take a new product or a
- * revised quantity, and one that has been dispatched, delivered or cancelled
- * cannot, for anybody. 'Booked' is the legacy spelling of the first stage.
+ * authority — it refuses the write whatever this says. Amendment stops at
+ * DELIVERY: a booking being prepared, picked, or in transit can still take a
+ * new product or a revised quantity, and one that has been delivered or
+ * cancelled cannot, for anybody. 'Booked' is the legacy spelling of the first
+ * stage.
+ *
+ * Dispatched was added 2026-12-11 by the product owner's decision — a
+ * dispatch is in flight and the customer can still revise it. See the note in
+ * backend/utils/bookingLock.js for what that costs: a line does not record how
+ * much physically shipped, so reducing a dispatched line credits its units
+ * back as though they had not gone. Delivered is the event that makes them
+ * the customer's for good, and it stays closed.
  */
-export const AMENDABLE_STATUSES = ["PO Received", "Booked", "Ready for Dispatch"];
+export const AMENDABLE_STATUSES = ["PO Received", "Booked", "Ready for Dispatch", "Dispatched"];
 
 /** Legacy rows predating the lifecycle count as the first stage. */
 export const normalizeStatus = (status) =>

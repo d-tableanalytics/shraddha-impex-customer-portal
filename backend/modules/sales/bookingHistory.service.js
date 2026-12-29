@@ -46,6 +46,7 @@ import { isPlaceholderPo, isPoGenerated } from '../../utils/bookingLock.js';
 import { indentIdFor, QTY_EDIT_ACTIONS } from '../../utils/bookingJourney.js';
 import { INDENT_EDIT_ACTIONS } from './indentEdit.service.js';
 import { STANDALONE_STATUS } from './standaloneBookings.js';
+import { lineBreakdown } from '../../utils/tataDispatch.js';
 
 const MINUTE = 60 * 1000;
 const OPEN_INDENT = ['Pending', 'Partially Confirmed'];
@@ -120,6 +121,13 @@ const UPDATE_KINDS = {
   'Booking Status Updated': { kind: 'status', title: 'Status changed' },
   'Allocation Status Updated': { kind: 'allocation', title: 'Allocation status updated' },
   'Inward Allocation Cancelled': { kind: 'allocation', title: 'Allocation cancelled' },
+  // Tata partial dispatch: the booking's own reserved units, scheduled out in
+  // pieces. Filed with allocations — the same record on the booking line —
+  // but never titled as indent stock.
+  'Partial Picklist Generated': { kind: 'allocation', title: 'Partial picklist generated' },
+  'Partial Picklist Updated': { kind: 'allocation', title: 'Partial picklist changed' },
+  'Partial Picklist Cancelled': { kind: 'allocation', title: 'Partial picklist cancelled' },
+  'Partial Picklist Status Updated': { kind: 'allocation', title: 'Partial picklist status updated' },
   'Indent Stock Assigned': { kind: 'allocation', title: 'Stock assigned to the indent' },
   'Indent Stock Reassigned (In)': { kind: 'allocation', title: 'Stock moved in from another booking' },
   'Booking Stock Consumed': { kind: 'allocation', title: 'Stock deducted from inventory' },
@@ -536,11 +544,42 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       record: 'Audit log',
     });
   }
+  // Tata partial picklists: each is listed from its own 'Partial Picklist
+  // Generated' entry (section 5). Credit the record to that entry so it is not
+  // listed a second time below as indent stock nobody recorded.
+  const picklistAudits = audits.filter((a) => a.action === 'Partial Picklist Generated' && a.meta?.at);
+  for (const row of rows) {
+    for (const x of row.allocations || []) {
+      if (x.source !== 'split') continue;
+      const audit = picklistAudits.find((a) => time(a.meta.at) === time(x.at));
+      if (audit) allocationSource.set(allocationKey(row.skuCode, x.seq, x.at), from(audit));
+    }
+  }
+
   // Allocation records no audit entry accounts for.
   for (const row of rows) {
     for (const x of row.allocations || []) {
       const key = allocationKey(row.skuCode, x.seq, x.at);
       if (allocationSource.has(key)) continue;
+      if (x.source === 'split') {
+        allocationSource.set(key, { source: SOURCES.record, actor: null });
+        push({
+          id: `allocation:${key}`,
+          at: x.at,
+          kind: 'allocation',
+          title: 'Partial picklist generated',
+          details: ['From the picklist record on the booking line; who made it was not recorded.'],
+          items: [{
+            skuCode: row.skuCode,
+            quantity: x.quantity,
+            note: x.requestedDispatchDate ? `requested for ${istDate(x.requestedDispatchDate)}` : null,
+          }],
+          refs: { indentNumbers: [] },
+          source: SOURCES.record,
+          record: 'Booking line',
+        });
+        continue;
+      }
       allocationSource.set(key, { source: SOURCES.record, actor: null });
       push({
         id: `allocation:${key}`,
@@ -662,8 +701,11 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       details: [
         m.reason ? `Reason: ${m.reason}.` : null,
         Number.isFinite(m.units) ? `${plural(m.units, 'unit')} released back to stock.` : remarkOf(c, orderId, { includePricing }),
-        ...(m.indents || []).map((i) => `Allocation #${i.allocation} of ${i.skuCode} (${i.quantity}) released`
-          + `${i.indentNumber ? ` from indent ${i.indentNumber}` : ''}.`),
+        m.dispatchedKept ? `${plural(m.dispatchedKept, 'unit')} already dispatched under partial picklists stay recorded as dispatched.` : null,
+        ...(m.indents || []).map((i) => (i.source === 'split'
+          ? `Partial picklist #${i.allocation} of ${i.skuCode} (${i.quantity}) cancelled with the booking.`
+          : `Allocation #${i.allocation} of ${i.skuCode} (${i.quantity}) released`
+            + `${i.indentNumber ? ` from indent ${i.indentNumber}` : ''}.`)),
         ...(m.indentsClosed || []).map((i) => `Indent${i.indentNumber ? ` ${i.indentNumber}` : ''} closed for `
           + `${i.skuCode} (${i.quantity} waiting).`),
       ],
@@ -698,6 +740,17 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       if (m.reason) details.push(`Reason: ${m.reason}.`);
     } else if (a.action === 'Allocation Status Updated') {
       details.push(`The allocation made ${m.at ? istDateTime(m.at) : 'earlier'} moved to ${stageLabel(m.status)}.`);
+    } else if (a.action === 'Partial Picklist Generated' && Array.isArray(m.lines)) {
+      title = m.batch ? `Partial Dispatch ${m.batch} generated` : title;
+      if (m.requestedDispatchDate) details.push(`Requested dispatch date ${m.requestedDispatchDate}.`);
+      if (m.remarks) details.push(`Remarks: ${m.remarks}`);
+      details.push('Taken from the units already reserved for this booking — no stock moved.');
+      items.push(...m.lines.map((l) => ({ skuCode: l.skuCode, quantity: l.quantity, note: `picklist #${l.seq}` })));
+    } else if (a.action === 'Partial Picklist Status Updated' && Array.isArray(m.entries)) {
+      title = m.batch ? `Partial Dispatch ${m.batch}: ${stageLabel(m.status)}` : title;
+      items.push(...m.entries.map((e) => ({
+        skuCode: e.skuCode, quantity: e.quantity, note: `${stageLabel(e.from)} → ${stageLabel(e.to)}`,
+      })));
     } else if (a.action === 'Booking Details Edited' && Array.isArray(m.changes)) {
       for (const c of m.changes) details.push(`${c.label}: "${c.from ?? '—'}" → "${c.to ?? '—'}"`);
     } else {
@@ -752,6 +805,11 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
         cancellationReason: x.cancellationReason || null,
         source: by.source,
         actor: by.actor,
+        // 'partial-picklist': a Tata dispatch of the line's own reserved
+        // units; 'inward': indent stock that arrived later.
+        kind: x.source === 'split' ? 'partial-picklist' : 'inward',
+        requestedDispatchDate: x.requestedDispatchDate || null,
+        remarks: x.remarks || null,
       };
     }),
   }));
@@ -828,7 +886,17 @@ export const getBookingHistory = async (orderId, { includePricing = false } = {}
       })(),
       totals: {
         atBooking,
-        allocated: sum(rows.flatMap((r) => (r.allocations || []).filter((x) => x.status !== 'Cancelled')), (x) => x.quantity),
+        // Indent stock allocated later. A Tata partial picklist is not that —
+        // it is the booking's own reservation, totalled on its own below.
+        allocated: sum(rows.flatMap((r) => (r.allocations || [])
+          .filter((x) => x.status !== 'Cancelled' && x.source !== 'split')), (x) => x.quantity),
+        ...(rows.some((r) => (r.allocations || []).some((x) => x.source === 'split')) ? {
+          partialDispatch: {
+            dispatched: sum(live.map((r) => lineBreakdown(r)), (b) => b.dispatchedQty),
+            onPicklist: sum(live.map((r) => lineBreakdown(r)), (b) => b.onPicklistQty),
+            unallocated: sum(live.map((r) => lineBreakdown(r)), (b) => b.unallocatedQty),
+          },
+        } : {}),
         waitingOnIndent: sum(ownIndents.filter((r) => OPEN_INDENT.includes(r.status)), (r) => r.quantity),
         confirmedNow: sum(live, (r) => r.confirmedQty),
         lines: live.length,

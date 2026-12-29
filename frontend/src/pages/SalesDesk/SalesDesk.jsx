@@ -1,6 +1,6 @@
-import { useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
-import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { History, Eye, Clock, Lock, FileCheck2, Download, FileText, Loader2, Truck } from "lucide-react";
 import { SearchInput } from "../../components/ui/SearchInput";
 import { useBusyAction } from "../../hooks/useBusyAction";
 import { PageHeader } from "../../components/common/PageHeader";
@@ -9,16 +9,17 @@ import { SkeletonLoader } from "../../components/ui/SkeletonLoader";
 import { TableSkeleton } from "../../components/ui/TableSkeleton";
 import { PoStatusBadge } from "../../components/ui/PoStatusBadge";
 import { PoCountdown } from "../../components/ui/PoCountdown";
-import { SalesBookingDrawer } from "../../components/drawer/SalesBookingDrawer";
 import { BookingHistoryDrawer } from "../../components/drawer/BookingHistoryDrawer";
+import { salesBookingPath } from "../../routes/recordPaths";
 import { useSalesStore } from "../../store/salesStore";
-import { salesApi } from "../../services/sales";
 import { useUserStore } from "../../store/userStore";
-import { canUseSalesDesk } from "../../utils/permissions";
-import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNoOf } from "../../utils/bookingParty";
-import { onIndentConverted } from "../../services/socketService";
+import { canUseSalesDesk, canViewPricing } from "../../utils/permissions";
+import { customerNameOf, companyNameOf, siTeamOf, siTeamLabelOf, shopNumberOf } from "../../utils/bookingParty";
+import { isClosedBooking } from "../../constants/bookingLifecycle";
+import { onIndentConverted, onPricesUpdated } from "../../services/socketService";
 import { invalidateBookingData } from "../../store/invalidation";
 import toast from "react-hot-toast";
+import { TataDispatchesPanel } from "./TataDispatchesPanel";
 
 // `count` reads the matching figure out of meta, so each tab shows its own
 // live total. meta always covers the whole (search-filtered) set, so these
@@ -31,42 +32,55 @@ const SCOPES = [
   // back to the pool, so they are not work the desk can action - which is why
   // they have left Pending PO rather than sitting in it unactionable.
   { key: "expired", label: "Expired Bookings", countKey: "expired" },
-  // Called off by a person (not the expiry job). Kept visible rather than
-  // hidden, with their own tab, so the desk can still find and explain them.
-  { key: "cancelled", label: "Cancelled", countKey: "cancelled" },
+  // MSIL bookings whose customer asked to see the picklist after the Supply
+  // Date, with at least one SKU still waiting for a decision.
+  { key: "picklist-requests", label: "Picklist Requests", countKey: "picklistRequests" },
 ];
 
-// The Shop No. to show (booking's, else the customer profile's). Lives in
-// utils/bookingParty.js so the booking drawer shows the same value; re-exported
-// here for existing importers.
-export { shopNoOf };
-
-/** Red badge in place of the PO badge for a cancelled booking. */
-const CancelledBadge = () => (
-  <span
-    title="This booking was cancelled"
-    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border bg-error-50 text-error-600 border-error-200"
-  >
-    <XCircle size={12} /> Cancelled
-  </span>
-);
+/**
+ * Customer Name, Company Name, SI Team and Shop No. are resolved by ONE rule
+ * shared with the booking drawer and the exports — see utils/bookingParty.js,
+ * which also records why the customer name never falls back to the company and
+ * why the shop number prefers the booking's own stamp. Re-exported here
+ * because `salesDeskCustomer.test.js` pins that rule through this module.
+ */
+export { customerNameOf, companyNameOf, siTeamOf, shopNumberOf };
 
 /**
- * Customer Name, Company Name and SI Team are resolved by ONE rule shared with
- * the booking drawer and the exports — see utils/bookingParty.js, which also
- * records why the customer name never falls back to the company. Re-exported
- * here because `salesDeskCustomer.test.js` pins that rule through this module.
+ * Is this booking closed — cancelled, or expired?
+ *
+ * One test, used by the badge and by everything that must stop claiming a
+ * booking is live. 'Expired' reaches `status` only on a STANDALONE booking,
+ * whose status is its indent's (there are no order rows to carry one); an
+ * order-backed booking the 7-day job closed is stored 'Cancelled' and is
+ * recognised by `expiry.autoCancelled`, which has its own badge.
  */
-export { customerNameOf, companyNameOf, siTeamOf };
+const isClosed = (b) => isClosedBooking(b?.status);
 
 export const SalesDesk = () => {
   const {
     bookings, meta, scope, search, appliedScope, appliedSearch, loading, refreshing, error,
-    ensureBookings, setScope, setSearch, select, openHistory,
+    ensureBookings, setScope, setSearch, openHistory,
   } = useSalesStore();
+  /*
+   * A booking opens as its OWN PAGE, not as a panel over this table. The desk
+   * is a list of up to several hundred rows and the review view is the whole
+   * job — pricing, lines, PO, allocations, the indent — which is why it has
+   * stopped being a 896px overlay on top of the list it came from.
+   */
+  const navigate = useNavigate();
+  const openBooking = (booking) => navigate(salesBookingPath(booking.orderId));
   // Exports of the whole list build their file in the browser; busy until done.
   const { run: runExport, isBusy: isExporting } = useBusyAction();
   const { user } = useUserStore();
+  /*
+   * TATA DISPATCHES — a view of this desk, not a scope of the bookings list:
+   * every partial-dispatch booking and its picklists with due / overdue
+   * filters (TataDispatchesPanel). Held here rather than in the store because
+   * it reads its own endpoint and nothing else on the desk depends on it.
+   */
+  const [tataView, setTataView] = useState(false);
+  const chooseScope = (key) => { setTataView(false); setScope(key); };
 
   // A desk reopened within a few seconds keeps the list it has; every write and
   // any booking change elsewhere forces a re-read (store/invalidation.js).
@@ -103,38 +117,39 @@ export const SalesDesk = () => {
     });
   }, [user]);
 
-  /**
-   * `?booking=<orderId>` opens that booking; with `&editDetails=1` its Edit
-   * Details form opens too, with `&customer=<id>` selected. This is how "+ Add
-   * Customer" in Edit Details comes back after the customer is created. The
-   * parameters are removed once read, so a reload does not reopen it.
+  /*
+   * A SKU price changed in Inventory. Each row's value prices indent lines that
+   * have no order row at the list's current rate, so the list is re-read.
+   * Priced lines keep their stamped rate; only a pricing reader sees values.
    */
-  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    if (!canUseSalesDesk(user) || !canViewPricing(user)) return undefined;
+    return onPricesUpdated(() => {
+      invalidateBookingData();
+      useSalesStore.getState().fetchBookings();
+    });
+  }, [user]);
+
+  /**
+   * `?booking=<orderId>` opens that booking, carrying `editDetails`/`customer`
+   * with it. A booking is a PAGE now, so this forwards rather than opening a
+   * panel here — the one place that decides what opening a booking means.
+   *
+   * Kept because the link is not only ours: "+ Add Customer" inside Edit
+   * Details returns to the path it was opened on, and a notification or a
+   * bookmark may still carry the old form.
+   */
+  const [searchParams] = useSearchParams();
   const linkedBooking = searchParams.get("booking");
   useEffect(() => {
     if (!linkedBooking || !canUseSalesDesk(user)) return undefined;
-    const editDetails = searchParams.get("editDetails") === "1";
-    const customerId = searchParams.get("customer");
-    // Not cancelled on cleanup: removing the parameters below re-runs this
-    // effect, and the booking must still open. The store is global, so
-    // finishing after the page unmounts is harmless.
-    salesApi.getBooking(linkedBooking)
-      .then((booking) => {
-        if (!booking) return;
-        useSalesStore.setState({
-          selected: booking,
-          pricing: null,
-          detailsIntent: editDetails ? { orderId: booking.orderId, customerId: customerId || null } : null,
-        });
-      })
-      .catch(() => toast.error(`Could not open booking ${linkedBooking}.`))
-      .finally(() => {
-        setSearchParams((params) => {
-          const next = new URLSearchParams(params);
-          ["booking", "editDetails", "customer"].forEach((k) => next.delete(k));
-          return next;
-        }, { replace: true });
-      });
+    const forwarded = new URLSearchParams();
+    if (searchParams.get("editDetails") === "1") forwarded.set("editDetails", "1");
+    if (searchParams.get("customer")) forwarded.set("customer", searchParams.get("customer"));
+    const query = forwarded.toString();
+    // `replace`: the desk with the parameters still on it is not a place the
+    // reader should come back to with Back.
+    navigate(salesBookingPath(linkedBooking) + (query ? `?${query}` : ""), { replace: true });
     return undefined;
     // Read once per linked booking; the other parameters arrive with it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,7 +175,6 @@ export const SalesDesk = () => {
     { scope: "pending", label: "Pending PO", value: meta.pendingPo ?? 0, icon: <Clock size={20} className="text-warning-600" />, bg: "bg-warning-50" },
     { scope: "generated", label: "PO Generated", value: meta.generated ?? 0, icon: <Lock size={20} className="text-slate-500" />, bg: "bg-slate-100" },
     { scope: "all", label: "Total Bookings", value: meta.total ?? 0, icon: <FileCheck2 size={20} className="text-primary-600" />, bg: "bg-primary-50" },
-    { scope: "cancelled", label: "Cancelled", value: meta.cancelled ?? 0, icon: <XCircle size={20} className="text-error-600" />, bg: "bg-error-50" },
   ];
 
   /**
@@ -180,10 +194,17 @@ export const SalesDesk = () => {
       orderId: b.orderId,
       customerName: customerNameOf(b) || "-",
       customer: companyNameOf(b) || "-",
+      shopNumber: shopNumberOf(b) || "-",
       siTeam: siTeamOf(b) || "-",
-      shopNo: shopNoOf(b) || "-",
       date: b.date ? new Date(b.date).toLocaleDateString() : "-",
-      poStatus: b.cancelled ? "Cancelled" : b.locked ? "PO Generated" : "PO Pending",
+      // The server's own word, so the sheet and the badge on screen agree:
+      // PO Generated / PO Expired / Cancelled / PO Pending. The `locked`
+      // fallback covers a cached response from before the field existed.
+      poStatus: b.poStatus || (b.locked ? "PO Generated" : "PO Pending"),
+      // The BOOKING's own status, which is a different question from the PO's.
+      // `statusLabel` is the server's wording — 'Expired' where the 7-day job
+      // closed it, the stored status otherwise. See booking.shape.js.
+      bookingStatus: b.statusLabel || b.status || "-",
       // The same extra fact the badge shows on screen, so a spreadsheet of the
       // desk can be read without it.
       bookingType: b.standaloneIndent ? "Pending Indent" : "Booked",
@@ -205,10 +226,11 @@ export const SalesDesk = () => {
       { key: "orderId", label: "Booking ID" },
       { key: "customerName", label: "Customer Name" },
       { key: "customer", label: "Company Name" },
+      { key: "shopNumber", label: "Shop No." },
       { key: "siTeam", label: "SI Team" },
-      { key: "shopNo", label: "Shop No." },
       { key: "date", label: "Date" },
       { key: "poStatus", label: "PO Status" },
+      { key: "bookingStatus", label: "Booking Status" },
       { key: "bookingType", label: "Booking Type" },
       { key: "poNumber", label: "PO Number" },
       { key: "lineCount", label: "Items" },
@@ -258,7 +280,7 @@ export const SalesDesk = () => {
     <div className="flex flex-col gap-6 relative">
       <PageHeader
         title="Sales Desk"
-        actions={(
+        actions={tataView ? null : (
           <div className="flex items-center gap-2">
             <button onClick={handleExcel} disabled={loading || bookings.length === 0 || isExporting("excel")}
               title="Download the bookings shown, as Excel" className={exportBtn}>
@@ -275,11 +297,11 @@ export const SalesDesk = () => {
         Review confirmed bookings, amend them while the PO is pending, then raise the PO to lock them.
       </p>
 
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 max-w-3xl">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl">
         {tiles.map((t) => (
           <button
             key={t.scope}
-            onClick={() => setScope(t.scope)}
+            onClick={() => chooseScope(t.scope)}
             title={`Show ${t.label.toLowerCase()}`}
             className="text-left focus:outline-none"
           >
@@ -308,26 +330,32 @@ export const SalesDesk = () => {
       <div className="flex flex-col gap-4 bg-white p-4 border border-slate-200 rounded-xl shadow-sm">
         <div className="flex items-center justify-between gap-4 flex-wrap">
           {/* Matched on the server: customer name (partial, any case), booking
-              ID, SKU, company and PO number. A refresh keeps the current rows
-              on screen; the spinner says one is running. */}
-          <SearchInput
-            className="flex-1 min-w-64 max-w-md"
-            value={search}
-            onChange={setSearch}
-            placeholder="Search customer name, booking, SKU, PO, SI Team, Shop No…"
-            label="Search bookings"
-            busy={refreshing}
-            busyLabel="Refreshing bookings"
-          />
+              ID, SKU, company, shop number and PO number. A refresh keeps the
+              current rows on screen; the spinner says one is running. */}
+          {tataView ? (
+            <p className="flex-1 min-w-64 text-xs text-slate-500">
+              Tata bookings delivered by partial picklists — what is overdue, due and still unscheduled.
+            </p>
+          ) : (
+            <SearchInput
+              className="flex-1 min-w-64 max-w-md"
+              value={search}
+              onChange={setSearch}
+              placeholder="Search customer name, booking, SKU, PO, Shop No., SI Team…"
+              label="Search bookings"
+              busy={refreshing}
+              busyLabel="Refreshing bookings"
+            />
+          )}
 
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
             {SCOPES.map((s) => {
-              const active = scope === s.key;
+              const active = !tataView && scope === s.key;
               const count = meta[s.countKey] ?? 0;
               return (
                 <button
                   key={s.key}
-                  onClick={() => setScope(s.key)}
+                  onClick={() => chooseScope(s.key)}
                   className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-md transition-colors ${
                     active ? "bg-white text-primary-700 shadow-sm" : "text-slate-500 hover:text-slate-700"
                   }`}
@@ -343,11 +371,21 @@ export const SalesDesk = () => {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setTataView(true)}
+              aria-pressed={tataView}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md transition-colors ${
+                tataView ? "bg-white text-primary-700 shadow-sm" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Truck size={13} aria-hidden="true" /> Tata Dispatches
+            </button>
           </div>
         </div>
         {/* What the rows were fetched for, not the box: while typing, the box
             runs a moment ahead of the list. */}
-        {!loading && appliedSearch.trim() && (
+        {!tataView && !loading && appliedSearch.trim() && (
           <p className="-mt-1 text-xs text-slate-500" role="status">
             <span className="font-bold text-slate-700">{(meta.total ?? 0).toLocaleString()}</span>
             {" "}booking{meta.total === 1 ? "" : "s"} match “{appliedSearch.trim()}”
@@ -355,13 +393,16 @@ export const SalesDesk = () => {
         )}
       </div>
 
-      {error && (
+      {tataView && <TataDispatchesPanel />}
+
+      {!tataView && error && (
         <div className="bg-error-50 border border-error-200 text-error-600 rounded-xl px-4 py-3 text-sm font-semibold">
           {error}
         </div>
       )}
 
       {/* Table */}
+      {!tataView && (
       <div className="overflow-auto w-full border border-slate-200 rounded-xl bg-white shadow-sm max-h-[600px]">
         <table className="w-full text-left border-collapse whitespace-nowrap">
           <thead className="sticky top-0 bg-slate-50 z-10 shadow-sm">
@@ -369,8 +410,10 @@ export const SalesDesk = () => {
               <th className="px-5 py-3 border-b border-slate-200">Booking ID</th>
               <th className="px-5 py-3 border-b border-slate-200">Customer Name</th>
               <th className="px-5 py-3 border-b border-slate-200">Company Name</th>
-              <th className="px-5 py-3 border-b border-slate-200">SI Team</th>
+              {/* The customer's shop, as the booking stamped it (the master
+                  record is the fallback) — see shopNumberOf. */}
               <th className="px-5 py-3 border-b border-slate-200">Shop No.</th>
+              <th className="px-5 py-3 border-b border-slate-200">SI Team</th>
               <th className="px-5 py-3 border-b border-slate-200">Date</th>
               <th className="px-5 py-3 border-b border-slate-200">PO Status</th>
               <th className="px-5 py-3 border-b border-slate-200">PO Deadline</th>
@@ -388,17 +431,18 @@ export const SalesDesk = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
-            {/* The skeleton's eleven columns: Booking ID, Customer Name, Company
-                Name, SI Team, Date, PO Status, PO Deadline, PO Number, Items,
-                Qty, Action. */}
+            {/* The skeleton's fifteen columns, matching the header above:
+                Booking ID, Customer Name, Company Name, Shop No., SI Team,
+                Date, PO Status, PO Deadline, PO Number, Items, Qty, Total
+                Booking, Allocated, Pending Indent, Action. */}
             {loading ? (
-              <TableSkeleton rows={8} columns={12} cellClass="px-5 py-4" />
+              <TableSkeleton rows={8} columns={15} cellClass="px-5 py-4" />
             ) : bookings.length > 0 ? (
               bookings.map((b) => (
                 <tr
                   key={b.orderId}
-                  onClick={() => select(b)}
-                  className={`hover:bg-slate-50 transition-colors cursor-pointer ${b.cancelled ? "bg-error-50/30" : ""}`}
+                  onClick={() => openBooking(b)}
+                  className="hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   <td className="px-5 py-4 font-bold text-slate-800">{b.orderId}</td>
                   <td
@@ -419,6 +463,15 @@ export const SalesDesk = () => {
                   >
                     {companyNameOf(b) || <span className="text-slate-400">—</span>}
                   </td>
+                  {/* Shop No. A dash where neither the booking nor the master
+                      record carries one — an honest blank, which tells the desk
+                      the master record needs filling in. */}
+                  <td
+                    className="px-5 py-4 text-slate-600 truncate max-w-[140px]"
+                    title={shopNumberOf(b) || "No shop number on the master record"}
+                  >
+                    {shopNumberOf(b) || <span className="text-slate-400">—</span>}
+                  </td>
                   {/* SI Team: who placed the booking for the customer, as
                       stored on it. A dash is the customer's own booking. */}
                   <td
@@ -428,38 +481,36 @@ export const SalesDesk = () => {
                     {siTeamOf(b) || <span className="text-slate-400">—</span>}
                   </td>
                   <td className="px-5 py-4 text-slate-600">
-                    {shopNoOf(b) || <span className="text-slate-400">—</span>}
-                  </td>
-                  <td className="px-5 py-4 text-slate-600">
                     {b.date ? new Date(b.date).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-5 py-4">
-                    {b.cancelled ? <CancelledBadge /> : <PoStatusBadge locked={b.locked} poNumber={b.poNumber} />}
                     {/*
-                      EXPIRED IS NOT THE SAME AS CANCELLED, and the desk has to
-                      be able to tell them apart at a glance. A cancellation is
-                      a decision somebody made; an expiry is a booking nobody
-                      acted on, whose stock has gone back to the pool. They
-                      share a stored status ('Cancelled' — the key a dozen
-                      readers match on), so the distinction is a LABEL derived
-                      from the settlement job's own stamp.
-                    */}
-                    {b.expiry?.autoCancelled && (
-                      <span
-                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-slate-100 text-slate-600 border-slate-200 whitespace-nowrap"
-                        title="No PO was raised within 7 days. The reserved stock has been released."
-                      >
-                        Expired — stock released
-                      </span>
-                    )}
-                    {b.expiry?.overdue && (
-                      <span
-                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-error-50 text-error-600 border-error-200 whitespace-nowrap"
-                        title="Past the 7-day PO deadline. A PO can no longer be raised; the stock is released at the next settlement run."
-                      >
-                        PO deadline passed
-                      </span>
-                    )}
+                      THE PO STATUS COLUMN IS NOW AUTHORITATIVE.
+
+                      It used to say only "PO Pending" or "PO Generated", with
+                      the ways a booking can END bolted on underneath as extra
+                      badges — "Expired — stock released", "PO deadline passed",
+                      and a Cancelled badge beside them. A desk scanning the PO
+                      column therefore read "PO Pending" on bookings whose stock
+                      had gone back to the pool days before.
+
+                      One badge, four states, decided by the server
+                      (backend/utils/poStatus.js) — and PO Expired and Cancelled
+                      look nothing like each other, because a lapsed deadline
+                      and somebody's decision call for different next moves. The
+                      detail those three badges carried is in its tooltip. */}
+                    <PoStatusBadge
+                      status={b.poStatus}
+                      locked={b.locked}
+                      poNumber={b.poNumber}
+                      detail={[
+                        b.cancelledAt ? `Closed ${new Date(b.cancelledAt).toLocaleString()}` : null,
+                        b.cancellationReason,
+                        b.expiry?.overdue && !b.expiry?.autoCancelled
+                          ? "The units are still held but are forfeit; they are released at the next settlement run"
+                          : null,
+                      ].filter(Boolean).join(" · ") || null}
+                    />
                     {/*
                       STANDALONE INDENT — nothing on this booking was covered by
                       stock, so it has no order rows at all and exists only as an
@@ -470,7 +521,15 @@ export const SalesDesk = () => {
                       inferred from a zero quantity — "never booked at all" and
                       "zero booked right now" look identical in a 0.
                     */}
-                    {b.standaloneIndent && (
+                    {/* Not on a closed one: "Pending Indent" says the desk is
+                        still waiting for stock, which is exactly what a
+                        cancelled request is not. The Cancelled badge above
+                        has already said what happened to it. */}
+                    {/* Nor past the deadline: "Pending Indent" says the desk
+                        is still waiting for stock against this booking, and
+                        once the window has closed it is not — the request is
+                        forfeit whether or not the job has got to it yet. */}
+                    {b.standaloneIndent && !isClosed(b) && !b.expiry?.expired && (
                       <span
                         className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap"
                         title="No stock covered any line on this booking — the whole request is on indent."
@@ -487,12 +546,35 @@ export const SalesDesk = () => {
                         {b.awaitingDecision} indent line{b.awaitingDecision === 1 ? "" : "s"} need a decision
                       </span>
                     )}
+                    {/* MSIL picklist access the customer asked for after the Supply Date. */}
+                    {b.picklistRequests > 0 && (
+                      <span
+                        className="mt-1 block w-fit px-1.5 py-0.5 rounded border text-[10px] font-bold bg-primary-50 text-primary-700 border-primary-200 whitespace-nowrap"
+                        title="The customer asked to see the picklist after the Supply Date. Open the booking to approve or reject each SKU."
+                      >
+                        {b.picklistRequests} picklist request{b.picklistRequests === 1 ? "" : "s"}
+                      </span>
+                    )}
                   </td>
                   <td className="px-5 py-4">
-                    {b.locked || b.cancelled ? (
+                    {/*
+                      NO DEADLINE ON A BOOKING THAT IS NO LONGER RUNNING.
+
+                      A PO already raised stops the clock, and so does a
+                      cancellation — a countdown on a booking somebody called
+                      off is a date nothing is waiting for. Past the deadline
+                      the cell reads "Expired" rather than "Overdue", because
+                      no PO can be raised against it at any point afterwards;
+                      `released` tells the tooltip whether the stock has
+                      actually gone back yet or is still waiting on the job.
+                    */}
+                    {b.locked || b.poStatus === "Cancelled" ? (
                       <span className="text-slate-400">—</span>
                     ) : (
-                      <PoCountdown dueAt={b.poDueAt} />
+                      <PoCountdown
+                        dueAt={b.poDueAt}
+                        released={Boolean(b.expiry?.autoCancelled)}
+                      />
                     )}
                   </td>
                   <td className="px-5 py-4 font-medium text-slate-600">{b.poNumber || "—"}</td>
@@ -527,7 +609,7 @@ export const SalesDesk = () => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          select(b);
+                          openBooking(b);
                         }}
                         className="p-1.5 rounded-lg text-slate-400 transition-colors hover:text-primary-600 hover:bg-primary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                         title={`View Details for ${b.orderId}`}
@@ -556,8 +638,6 @@ export const SalesDesk = () => {
                 <td colSpan={15} className="px-5 py-10 text-center text-slate-400">
                   {appliedScope === "pending"
                     ? "No bookings are waiting for a PO."
-                    : appliedScope === "cancelled"
-                    ? "No cancelled bookings."
                     : "No bookings found matching your criteria."}
                 </td>
               </tr>
@@ -565,9 +645,9 @@ export const SalesDesk = () => {
           </tbody>
         </table>
       </div>
+      )}
 
-      <SalesBookingDrawer />
-      <BookingHistoryDrawer />
+      <BookingHistoryDrawer onOpenBooking={openBooking} />
     </div>
   );
 };

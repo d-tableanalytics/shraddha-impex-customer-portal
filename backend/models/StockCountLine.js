@@ -42,6 +42,11 @@ const stockCountLineSchema = new mongoose.Schema(
     // Frozen at sheet generation. Never updated.
     expectedQuantity: { type: Number, required: true },
     expectedAt: { type: Date, required: true },
+    // Also frozen: PO-settled units of a partial-dispatch (Tata) booking still on
+    // the shelf. Out of on-hand since the PO, so the shelf is expected to hold
+    // expectedQuantity + this. Absent when there are none.
+    awaitingDispatchQuantity: { type: Number, default: undefined },
+    awaitingDispatchBookings: { type: [String], default: undefined },
     // Null until entered. Zero is a legitimate count and must be
     // distinguishable from "not yet counted".
     countedQuantity: {
@@ -55,6 +60,8 @@ const stockCountLineSchema = new mongoose.Schema(
     /**
      * The ONLY arithmetic this module performs:
      *     difference = countedQuantity − expectedQuantity
+     * (less awaitingDispatchQuantity when there is any, never below zero on-hand
+     * — see recordCounts in count.service.js).
      * It does not recalculate a balance, and the expected side is read from the
      * projection rather than derived.
      */
@@ -74,6 +81,8 @@ const stockCountLineSchema = new mongoose.Schema(
     // expectation, i.e. stock moved while the count was open.
     movedDuringCount: { type: Boolean, default: false },
     balanceAtSubmit: { type: Number, default: null },
+    // Set only when the awaiting-dispatch figure itself moved mid-count.
+    awaitingDispatchAtSubmit: { type: Number, default: undefined },
 
     // ── Posting ─────────────────────────────────────────────────────────────
     adjustmentRequired: { type: Boolean, default: false },
