@@ -253,12 +253,12 @@ describe('list', () => {
     assert.equal(item.shipments[0].ref, 'PO-1');
   });
 
-  test('an ETA in the past is Delayed; brand access scopes the list', async () => {
+  test('an ETA in the past is Delayed; staff brand ticks do not hide it', async () => {
     await product('SKU-A');
     await importRows([{ skuCode: 'SKU-A', qty: 10, eta: ymd(-2), ref: 'PO-1' }]);
     assert.equal((await itemOf('SKU-A')).status, 'Delayed');
 
-    assert.equal((await list(U.bixSales)).items.length, 0, 'a Koken SKU is not shown to a BIX-only user');
+    assert.equal((await list(U.bixSales)).items.length, 1, 'brand ticks are a customer rule: staff see every brand');
     assert.equal((await GET(BASE, U.customerA)).status, 403, 'customers have no inventory access');
     assert.equal((await GET(BASE, U.wh)).status, 200, 'anyone with view_inventory may read it');
   });

@@ -494,20 +494,16 @@ describe('G. an ambiguous SKU code is disambiguated, never guessed', () => {
     assert.equal((await ProductBIX.findOne({ skuCode: 'SHARED' }).lean()).msilCode, 'MA0BIX00001');
   });
 
-  test('G7 a brand the caller cannot see answers 404, not 403', async () => {
+  test('G7 staff brand ticks do not fence a brand: a Sales user ticked Koken-only still opens BIX', async () => {
     await twoBrands();
-    // NOT an Inventory Manager: that role is in INVENTORY_ROLES, which
-    // `seesAllBrands` short-circuits to every brand regardless of the flags.
-    // A brand-scoped internal account is one whose own brandAccess decides.
-    const narrow = await mkUser('Sales', {
+    // Brand ticks are a CUSTOMER rule (utils/brandAccess.js). A staff account
+    // carrying a leftover Koken-only tick sees every brand, like an Admin.
+    const ticked = await mkUser('Sales', {
       brandAccess: { koken: true, bix: false, imada: false },
     });
-    const r = await GET('/api/v1/inventory/items/SHARED?brand=BIX', narrow);
-    assert.equal(r.status, 404, JSON.stringify(r.body));
-    // ...and with no brand it is NOT ambiguous for them: they see one product.
-    const own = await GET('/api/v1/inventory/items/SHARED', narrow);
-    assert.equal(own.status, 200, JSON.stringify(own.body));
-    assert.equal(own.body.data.brand, 'Koken');
+    const r = await GET('/api/v1/inventory/items/SHARED?brand=BIX', ticked);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.data.brand, 'BIX');
   });
 
   test('G8 the two brands stay independent through the booking payload', async () => {
