@@ -74,20 +74,21 @@ export const brandOfProduct = (doc) => {
  * query. The permission was never the problem; the brand fence was.
  *
  * ---------------------------------------------------------------------------
- * WHY THE TEST IS "HAS ANY BRAND BEEN TICKED", NOT "IS THIS A STAFF ROLE"
+ * WHY EVERY STAFF ACCOUNT SEES EVERY BRAND (brand ticks are customer-only)
  * ---------------------------------------------------------------------------
  *
- * Widening it to "every internal role sees every brand" would have fixed the
- * symptom and removed a capability the system deliberately has: a Super Admin
- * can create a staff role and scope that ACCOUNT to one brand — a Koken-only
- * auditor, a BIX-only salesperson. Those accounts exist and are exercised by
- * the brand-fence tests. Role name is the wrong axis for a per-account fence.
+ * Brand ticks used to fence a staff account too, as soon as one was ticked.
+ * In practice those ticks were leftovers, not decisions: the Add form ticks
+ * every brand that exists at the time, an account moved from Customer to a
+ * staff role keeps its old ticks, and no staff screen shows or edits them.
+ * The result was staff who silently never saw a brand added after them, and a
+ * salesperson whose leftover `customerCategory: 'MSIL'` hid the brands marked
+ * "Hide from MSIL" — a customer rule applied to an employee.
  *
- * So the question asked is the one the data can actually answer: HAS ANYBODY
- * SCOPED THIS ACCOUNT? An internal account with at least one brand ticked was
- * scoped on purpose and stays scoped. An internal account with none was never
- * scoped at all, and reading that as "scoped to nothing" is what blinded the
- * sales desk.
+ * So a staff account (a role this system knows, not fenced into the Customer
+ * Portal) sees every brand, exactly like an Admin; its `brandAccess` and
+ * `customerCategory` are ignored here. What a staff member may DO with that
+ * data is still decided by their permissions alone.
  *
  * ---------------------------------------------------------------------------
  * AND WHY A CUSTOMER STILL FAILS CLOSED
@@ -110,13 +111,10 @@ export const brandOfProduct = (doc) => {
  * `loadRoles()` has run, and they see every brand even if somebody ticks a
  * flag on one of their accounts by mistake.
  */
-const hasAnyBrandFlag = (brandAccess) =>
-  listBrands().some((b) => hasBrandFlag(brandAccess, b.key));
-
 const seesAllBrands = (user) =>
   isSuperAdmin(user)
   || INVENTORY_ROLES.includes(user?.role)
-  || (isInternalRoleName(user?.role) && !hasAnyBrandFlag(user?.brandAccess));
+  || isInternalRoleName(user?.role);
 
 /**
  * True when this account's brands come from its own `brandAccess` flags. Sent
