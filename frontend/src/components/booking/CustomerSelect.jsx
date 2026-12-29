@@ -7,10 +7,9 @@ import { customersApi } from "../../services/users";
  * Select Customer — the first field on Create Booking for a Sales Person or
  * Admin, who book on a customer's behalf.
  *
- * OPTIONAL. Left empty on Create Booking, the booking is placed on the staff
- * member's own account (the server's default when no `customerId` is sent —
- * backend/utils/bookingActor.js), and the staff member's own rules apply. In
- * Edit Details it has always been optional: empty keeps the current owner.
+ * REQUIRED on Create Booking and Bulk Upload (`required`): a staff member must
+ * choose the customer before adding to the list, uploading or booking. In Edit
+ * Details it stays OPTIONAL: empty keeps the current owner.
  *
  * A searchable dropdown over the accounts Customer Management manages (the
  * server returns live Customer accounts only), matched on the customer's
@@ -37,6 +36,10 @@ export const CustomerSelect = ({
   returnTo: returnPath = null,
   // The line under an empty field, explaining what selecting does here.
   hint = "Optional — the booking is created on this customer's account and appears in their Booking History. Leave empty to book on your own account.",
+  // Marks the field mandatory: "*" instead of "(optional)", aria-required.
+  required = false,
+  // A message shown in red under the empty field (e.g. after a blocked submit).
+  requiredError = null,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -107,7 +110,10 @@ export const CustomerSelect = ({
     <div ref={containerRef} className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between">
         <label htmlFor="booking-customer" className="text-[10px] font-bold text-slate-500 tracking-widest uppercase">
-          Select Customer <span className="text-slate-400 font-semibold normal-case tracking-normal">(optional)</span>
+          Select Customer{" "}
+          {required
+            ? <span className="text-red-500" aria-hidden="true">*</span>
+            : <span className="text-slate-400 font-semibold normal-case tracking-normal">(optional)</span>}
         </label>
         <button
           type="button"
@@ -159,6 +165,9 @@ export const CustomerSelect = ({
             disabled={disabled}
             onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
             onFocus={() => setOpen(true)}
+            aria-required={required || undefined}
+            aria-invalid={requiredError ? true : undefined}
+            aria-describedby={requiredError ? "booking-customer-error" : undefined}
             onKeyDown={(e) => {
               if (e.key === "Escape") setOpen(false);
               if (e.key === "Enter" && results.length === 1) { e.preventDefault(); select(results[0]); }
@@ -169,7 +178,7 @@ export const CustomerSelect = ({
             aria-autocomplete="list"
             aria-expanded={open}
             aria-controls="booking-customer-options"
-            className="w-full pl-10 pr-9 py-3 border border-slate-200/80 rounded-xl outline-none focus:border-[#1a5b9e] focus:ring-2 focus:ring-[#1a5b9e]/20 text-slate-800 font-semibold placeholder-slate-300 transition-all bg-slate-50/50 focus:bg-white disabled:opacity-60"
+            className={`w-full pl-10 pr-9 py-3 border ${requiredError ? "border-red-400" : "border-slate-200/80"} rounded-xl outline-none focus:border-[#1a5b9e] focus:ring-2 focus:ring-[#1a5b9e]/20 text-slate-800 font-semibold placeholder-slate-300 transition-all bg-slate-50/50 focus:bg-white disabled:opacity-60`}
           />
           {searching && (
             <Loader2 size={14} aria-label="Searching customers" className="absolute right-3.5 top-1/2 -translate-y-1/2 animate-spin text-slate-400" />
@@ -215,6 +224,9 @@ export const CustomerSelect = ({
             </ul>
           )}
         </div>
+      )}
+      {!value && requiredError && (
+        <span id="booking-customer-error" role="alert" className="text-[11px] text-red-600 font-semibold">{requiredError}</span>
       )}
       {!value && hint && (
         <span className="text-[11px] text-slate-400 font-medium">{hint}</span>

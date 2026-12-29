@@ -66,7 +66,8 @@ const { default: User } = await import('../models/User.js');
 UserModel = User;
 const { default: Role } = await import('../models/Role.js');
 const { createProductModel } = await import('../models/Product.js');
-const { seedBrands } = await import('../utils/brandRegistry.js');
+const { seedBrands, loadBrands } = await import('../utils/brandRegistry.js');
+const { default: Brand } = await import('../models/Brand.js');
 const { loadRoles } = await import('../utils/roleResolver.js');
 const { allowedBrands, isBrandScopedAccount } = await import('../utils/brandAccess.js');
 
@@ -123,8 +124,14 @@ beforeEach(async () => {
     // The affected account, exactly as it exists in production: a Sales user
     // whose brandAccess has never been touched.
     sales: await mkUser('Sales'),
-    // The same role, scoped on purpose to one brand.
+    // The same role carrying a leftover brand tick. Staff are never fenced by
+    // brand ticks, so this account must still see every brand.
     bixSales: await mkUser('Sales', { brandAccess: { bix: true } }),
+    // The reported account: a Sales user left with a customer's MSIL category
+    // and the brands that existed when it was made. IMADA is "Hide from MSIL"
+    // in the built-in list, which must not apply to an employee.
+    msilSales: await mkUser('Sales', { customerCategory: 'MSIL', brandAccess: { koken: true, bix: true } }),
+    msilCustomer: await mkUser('Customer', { customerCategory: 'MSIL', brandAccess: { koken: true, imada: true } }),
     auditor: await mkUser('Brand Auditor', { brandAccess: { koken: true } }),
     // A Customer with NO brands ticked. Must still see nothing.
     strandedCustomer: await mkUser('Customer', { moq: 'SKIP' }),
@@ -192,18 +199,48 @@ describe('a Sales user opening the Product Catalogue', () => {
   });
 });
 
+// ── Brand ticks and "Hide from MSIL" are customer rules ─────────────────────
+
+describe('brand visibility for staff vs customers', () => {
+  test('"Hide from MSIL" does not hide a brand from a Sales user with an MSIL category', async () => {
+    assert.deepEqual(allowedBrands(U.msilSales).sort(), ['BIX', 'IMADA', 'Koken']);
+    const res = await GET('/api/v1/products?limit=200', U.msilSales);
+    assert.deepEqual(res.body.data.map((p) => p.skuCode).sort(), ['BIX-1', 'IMA-1', 'KOK-1', 'KOK-2']);
+  });
+
+  test('an MSIL customer still does not see a brand hidden from MSIL', async () => {
+    assert.deepEqual(allowedBrands(U.msilCustomer), ['Koken']);
+    const res = await GET('/api/v1/products?limit=200', U.msilCustomer);
+    assert.deepEqual(res.body.data.map((p) => p.skuCode).sort(), ['KOK-1', 'KOK-2']);
+  });
+
+  test('a brand added later reaches staff at once, but no customer until ticked', async () => {
+    await Brand.create({ name: 'Norbar', key: 'norbar', hiddenFromMsil: true });
+    await loadBrands();
+    await product('Norbar', 'NOR-1');
+
+    for (const who of [U.sales, U.bixSales, U.msilSales]) {
+      const res = await GET('/api/v1/products?limit=200', who);
+      assert.ok(res.body.data.some((p) => p.skuCode === 'NOR-1'), `${who.role} must see the new brand`);
+      assert.ok(allowedBrands(who).includes('Norbar'));
+    }
+    const cust = await GET('/api/v1/products?limit=200', U.customer);
+    assert.ok(!cust.body.data.some((p) => p.skuCode === 'NOR-1'), 'a customer is not given a new brand');
+  });
+});
+
 // ── What must not have changed ──────────────────────────────────────────────
 
 describe('what the fix does NOT do', () => {
-  test('a deliberately brand-scoped Sales account stays scoped', async () => {
+  test('a Sales account with a leftover brand tick still sees every brand', async () => {
     const res = await GET('/api/v1/products?limit=200', U.bixSales);
-    assert.deepEqual(res.body.data.map((p) => p.skuCode), ['BIX-1']);
-    assert.equal(isBrandScopedAccount(U.bixSales), true);
+    assert.deepEqual(res.body.data.map((p) => p.skuCode).sort(), ['BIX-1', 'IMA-1', 'KOK-1', 'KOK-2']);
+    assert.equal(isBrandScopedAccount(U.bixSales), false);
   });
 
-  test('a brand-scoped custom staff role stays scoped', async () => {
+  test('a custom staff role with a brand tick sees every brand too', async () => {
     const res = await GET('/api/v1/products?limit=200', U.auditor);
-    assert.deepEqual(res.body.data.map((p) => p.skuCode).sort(), ['KOK-1', 'KOK-2']);
+    assert.deepEqual(res.body.data.map((p) => p.skuCode).sort(), ['BIX-1', 'IMA-1', 'KOK-1', 'KOK-2']);
   });
 
   test('a customer with no brands ticked still sees nothing — fail closed', async () => {

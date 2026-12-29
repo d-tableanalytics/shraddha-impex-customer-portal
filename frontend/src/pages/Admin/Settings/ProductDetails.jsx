@@ -640,6 +640,11 @@ export const ProductDetailsAdmin = () => {
 
   const brands = allowedBrands(user);
   const mayManage = hasPermission(user, PERMISSIONS.MANAGE_INVENTORY_MASTER);
+  // View-only access (Product Details → View in User Permissions) opens the
+  // list; every write — Add/Edit details, Bulk images, Bulk import — still
+  // needs Manage, as the server's routes already require.
+  const mayView = mayManage || hasPermission(user, PERMISSIONS.VIEW_PRODUCT_CONTENT);
+  const columnCount = mayManage ? 6 : 5;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(search), 300);
@@ -690,13 +695,13 @@ export const ProductDetailsAdmin = () => {
       : row)));
   };
 
-  if (user && !mayManage) return <Unauthorized />;
+  if (user && !mayView) return <Unauthorized />;
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Product Details"
-        actions={(
+        actions={mayManage && (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" onClick={() => setBulkOpen(true)}>
               <ImagePlus size={15} className="mr-2" />Bulk images
@@ -748,11 +753,11 @@ export const ProductDetailsAdmin = () => {
                   <th className="text-center px-4 py-2.5 font-bold">Description</th>
                   <th className="text-center px-4 py-2.5 font-bold">Images</th>
                   <th className="text-center px-4 py-2.5 font-bold">Videos</th>
-                  <th className="text-right px-4 py-2.5 font-bold">Manage</th>
+                  {mayManage && <th className="text-right px-4 py-2.5 font-bold">Manage</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {loading && <TableSkeleton rows={PAGE_SIZE} columns={6} />}
+                {loading && <TableSkeleton rows={PAGE_SIZE} columns={columnCount} />}
 
                 {!loading && items.map((row) => (
                   <tr key={`${row.brand}-${row.skuCode}`} className="hover:bg-slate-50 transition-colors">
@@ -778,17 +783,19 @@ export const ProductDetailsAdmin = () => {
                         {row.videoCount || '—'}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <Button size="xs" variant="secondary" onClick={() => setEditing(row.skuCode)}>
-                        {row.hasDescription || row.imageCount || row.videoCount ? 'Edit' : 'Add'} details
-                      </Button>
-                    </td>
+                    {mayManage && (
+                      <td className="px-4 py-2.5 text-right">
+                        <Button size="xs" variant="secondary" onClick={() => setEditing(row.skuCode)}>
+                          {row.hasDescription || row.imageCount || row.videoCount ? 'Edit' : 'Add'} details
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 ))}
 
                 {!loading && items.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center text-sm text-slate-500">
+                    <td colSpan={columnCount} className="px-4 py-12 text-center text-sm text-slate-500">
                       No products match these filters.
                     </td>
                   </tr>

@@ -56,13 +56,13 @@ export const BulkUpload = () => {
   /**
    * ── WHO THE UPLOADED SHEET IS FOR ────────────────────────────────────────
    *
-   * The same optional Select Customer that Create Booking already offers, and
-   * deliberately the same component, API, permission test and server contract —
-   * see CustomerSelect and backend/utils/bookingActor.js.
+   * The same Select Customer that Create Booking offers, and deliberately the
+   * same component, API, permission test and server contract — see
+   * CustomerSelect and backend/utils/bookingActor.js.
    *
-   * Left empty, nothing changes: the sheet books onto the uploader's own
-   * account, which is what every customer's upload does and what this screen
-   * has always done.
+   * MANDATORY for Sales / Admin: uploading a sheet and Continue to Booking are
+   * refused until a customer is chosen. A customer uploading their own sheet
+   * sees no field and books onto their own account, as always.
    *
    * Chosen, the booking BELONGS to that customer (their Booking History, their
    * indents, their emails) while the signed-in staff member stays its CREATOR —
@@ -77,6 +77,20 @@ export const BulkUpload = () => {
   const booksForOthers = canUseSalesDesk(user);
   const [customer, setCustomerState] = useState(null);
   const customerId = customer?._id || customer?.id || null;
+  // Set when an upload / Continue is attempted with no customer chosen; shows
+  // the red message under Select Customer until one is picked.
+  const [customerError, setCustomerError] = useState(null);
+  const CUSTOMER_REQUIRED_MSG = "Select a customer before uploading or booking.";
+
+  // Refuses the action when a staff member has not chosen a customer: toast,
+  // red message under the field, and focus moved to it. Returns true if blocked.
+  const blockWithoutCustomer = () => {
+    if (!booksForOthers || customer) return false;
+    setCustomerError(CUSTOMER_REQUIRED_MSG);
+    toast.error(CUSTOMER_REQUIRED_MSG, { icon: "⚠️" });
+    document.getElementById("booking-customer")?.focus();
+    return true;
+  };
 
   /*
    * MSIL applicability follows the CUSTOMER the sheet is for, not the
@@ -183,10 +197,12 @@ export const BulkUpload = () => {
   const handleCustomerChange = (next) => {
     const sameAsBefore = (next?._id || next?.id || null) === customerId;
     setCustomerState(next || null);
+    if (next) setCustomerError(null);
     if (!sameAsBefore) reset();
   };
 
   const handleUpload = async (uploadedFile) => {
+    if (blockWithoutCustomer()) return;
     setIsParsing(true);
     setFile(uploadedFile);
     let at = "reading";
@@ -282,6 +298,7 @@ export const BulkUpload = () => {
    * rows stay here with the reason. Nothing passes through the Selection List.
    */
   const handleContinue = async () => {
+    if (blockWithoutCustomer()) return;
     if (bookingItems.length === 0) {
       toast.error("Select at least one row to book.");
       return;
@@ -361,9 +378,8 @@ export const BulkUpload = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-[30fr_70fr] gap-8 items-start">
         <div className="flex flex-col gap-6">
-          {/* SELECT CUSTOMER — Sales / Admin only, and optional. The sheet is
-              booked onto the chosen customer's account, or onto the uploader's
-              own when none is chosen. Above the drop zone because it changes
+          {/* SELECT CUSTOMER — Sales / Admin only, and mandatory. The sheet is
+              booked onto the chosen customer's account. Above the drop zone because it changes
               what a valid sheet IS: the template's columns, the brands that
               resolve, and the MOQ every quantity is checked against. */}
           {booksForOthers && (
@@ -373,7 +389,9 @@ export const BulkUpload = () => {
                 onChange={handleCustomerChange}
                 disabled={isParsing || isConfirming}
                 returnTo={`${location.pathname}${location.search || ""}`}
-                hint="Optional — the booking from this sheet is created on the customer's account and appears in their Booking History. Leave empty to book on your own account."
+                required
+                requiredError={customerError}
+                hint="Required — the booking from this sheet is created on the customer's account and appears in their Booking History."
               />
               {customer && (
                 <p className="mt-3 text-[11px] text-slate-500 leading-relaxed">

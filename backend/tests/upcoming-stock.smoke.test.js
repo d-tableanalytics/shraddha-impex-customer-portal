@@ -520,10 +520,11 @@ describe('5. Data integrity', () => {
     assert.equal((await Product.findById(p._id).lean()).bookedQuantity, 0);
   });
 
-  test('US-46 brand access: a user sees only their brands', async () => {
+  test('US-46 brand access: staff brand ticks do not hide a brand', async () => {
     await product('SKU-A');
     await upload([{ skuCode: 'SKU-A', qty: 5, ref: 'PO-1' }]);
-    const bixOnly = await mkUser('Sales', { brandAccess: { bix: true } });
-    assert.equal((await list(bixOnly)).items.length, 0);
+    // Brand ticks are a customer rule; a BIX-ticked Sales account sees Koken too.
+    const bixTicked = await mkUser('Sales', { brandAccess: { bix: true } });
+    assert.equal((await list(bixTicked)).items.length, 1);
   });
 });

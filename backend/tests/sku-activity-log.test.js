@@ -518,7 +518,7 @@ describe('access', () => {
     assert.equal(res.status, 401);
   });
 
-  test('a brand-restricted account sees neither movements nor indents from another brand', async () => {
+  test('staff brand ticks do not fence activity: a BIX-ticked staff account sees Koken movements and indents', async () => {
     await product('KOK-1', 0, 'Koken');
     await product('BIX-1', 0, 'BIX');
     await adjust('KOK-1', 10, 'Koken');
@@ -528,31 +528,24 @@ describe('access', () => {
     const mine = await activity('KOK-1', U.kokenOnly);
     assert.ok(mine.data.length > 0, 'a Koken user must see Koken activity');
 
-    // The cross-SKU feed is the real test of the fence: it names no SKU, so
-    // nothing narrows it except the user's brands.
+    // Brand ticks are a CUSTOMER rule (utils/brandAccess.js): a staff account
+    // with a leftover BIX-only tick sees every brand's activity, like an Admin.
     const theirs = await GET('/api/v1/inventory/activity', U.bixOnly);
     assert.equal(theirs.status, 200);
-    assert.ok(
-      theirs.body.data.every((r) => r.skuCode !== 'KOK-1'),
-      'a BIX user must see no Koken activity',
-    );
+    assert.ok(theirs.body.data.some((r) => r.skuCode === 'KOK-1'), 'staff see Koken activity too');
 
-    // Including the indent side, which has no brand of its own and is fenced
-    // by the SKU set instead.
     const feed = await GET('/api/v1/inventory/activity?activityType=INDENT_RAISED', U.bixOnly);
     assert.equal(feed.status, 200);
-    assert.equal(feed.body.data.length, 0);
+    assert.equal(feed.body.data.length, 1);
 
-    // And the same indent IS visible to the account whose brand it belongs to,
-    // so the assertion above is about the fence, not about an empty database.
     const ours = await GET('/api/v1/inventory/activity?activityType=INDENT_RAISED', U.kokenOnly);
     assert.equal(ours.body.data.length, 1);
   });
 
-  test('an inaccessible SKU is 404, not an empty history', async () => {
+  test('a SKU of an unticked brand is open to a staff account', async () => {
     await product('BIX-1', 0, 'BIX');
     const res = await GET('/api/v1/inventory/items/BIX-1/activity', U.kokenOnly);
-    assert.equal(res.status, 404);
+    assert.equal(res.status, 200);
   });
 });
 
