@@ -236,7 +236,7 @@ describe('cancelling a part-dispatched Tata booking', () => {
       user: SALES_USER, params: { orderId }, body: { lines: [{ id: lineId, skuCode: 'CX-3', quantity: 10 }] },
     });
     assert.equal(below.statusCode, 400, JSON.stringify(below.payload));
-    assert.match(below.payload.message, /partial picklists/);
+    assert.match(below.payload.message, /on picklists/);
 
     const ok = await call(updateBookingItems, {
       user: SALES_USER, params: { orderId }, body: { lines: [{ id: lineId, skuCode: 'CX-3', quantity: 15 }] },

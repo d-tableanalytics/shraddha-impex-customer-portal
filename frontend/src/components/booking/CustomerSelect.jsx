@@ -7,9 +7,11 @@ import { customersApi } from "../../services/users";
  * Select Customer — the first field on Create Booking for a Sales Person or
  * Admin, who book on a customer's behalf.
  *
- * REQUIRED on Create Booking and Bulk Upload (`required`): a staff member must
- * choose the customer before adding to the list, uploading or booking. In Edit
- * Details it stays OPTIONAL: empty keeps the current owner.
+ * OPTIONAL. Left empty on Create Booking or Bulk Upload, the booking is placed
+ * on the staff member's own account (the server's default when no `customerId`
+ * is sent — backend/utils/bookingActor.js). In Edit Details empty keeps the
+ * current owner. (The `required` prop can still mark it mandatory; no page
+ * passes it today.)
  *
  * A searchable dropdown over the accounts Customer Management manages (the
  * server returns live Customer accounts only), matched on the customer's

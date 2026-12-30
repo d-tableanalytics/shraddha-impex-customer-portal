@@ -69,6 +69,11 @@ const ALLOWED_WRITES = new Map([
   // Email Settings: renders a DRAFT template with sample data and returns it.
   // Nothing is stored or sent (send-test is a separate route needing Edit).
   ['POST /templates/:key/preview', 'renders an email template draft for preview; stores and sends nothing'],
+  // MSIL picklist access: a customer asks for access on THEIR OWN booking.
+  // The handler answers 404 to staff and to anyone who does not own the
+  // booking (requestPicklistAccess in modules/orders/order.controller.js),
+  // so it is authorised by ownership, not by a write grant.
+  ['POST /booking/:orderId/picklist-access/request', "a customer requests picklist access on the CALLER'S OWN booking; owner-only, checked in the handler"],
   // The user routes admit on entry and then check the matrix cell for the
   // ACTION against the TARGET account's role, which no route guard can express
   // (`denyIfOutOfScope` in modules/users/user.controller.js). The HTTP tests in

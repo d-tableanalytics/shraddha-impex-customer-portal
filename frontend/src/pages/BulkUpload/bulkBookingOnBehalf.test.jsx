@@ -172,33 +172,18 @@ describe("a customer's own bulk upload is unchanged", () => {
 });
 
 describe("the desk uploading for a customer", () => {
-  test("the field is offered and MANDATORY — no upload is accepted until a customer is chosen", async () => {
+  test("the field is offered, and is OPTIONAL — empty books on their own account", async () => {
     renderAt(SALES);
-    const picker = await screen.findByLabelText(/Select Customer/);
+    expect(await screen.findByLabelText(/Select Customer/)).toBeTruthy();
     expect(screen.getByText("+ Add Customer")).toBeTruthy();
-    expect(picker.getAttribute("aria-required")).toBe("true");
-    expect(screen.queryByText("(optional)")).toBeNull();
 
-    // A sheet dropped with no customer is refused: nothing is parsed or
-    // validated, and the field says why.
-    let input = null;
-    await waitFor(() => {
-      input = document.querySelector('input[type="file"]');
-      expect(input).toBeTruthy();
-    });
-    fireEvent.change(input, { target: { files: [new File(["sku,qty"], "bookings.xlsx", { type: "application/vnd.ms-excel" })] } });
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Select a customer before uploading or booking/);
-    expect(picker.getAttribute("aria-invalid")).toBe("true");
-    expect(postsTo("/reservations/validate-bulk")).toHaveLength(0);
-    expect(postsTo("/reservations/direct-booking")).toHaveLength(0);
-    expect(screen.getByText(/Upload a file to see preview/)).toBeTruthy();
-
-    // Choosing a customer clears the message and the upload then goes through.
-    fireEvent.focus(picker);
-    fireEvent.click(await screen.findByText("Customer ABC"));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    // Nothing is gated on choosing one: the sheet uploads and books as before.
     await uploadSheet();
-    expect(postsTo("/reservations/validate-bulk").at(-1)[1].customerId).toBe("cust-abc");
+    expect(postsTo("/reservations/validate-bulk")[0][1].customerId).toBeUndefined();
+
+    fireEvent.click(continueButton());
+    await waitFor(() => expect(postsTo("/reservations/direct-booking")).toHaveLength(1));
+    expect(postsTo("/reservations/direct-booking")[0][1].customerId).toBeUndefined();
   });
 
   test("choosing a customer sends the id on BOTH the validation and the booking", async () => {
@@ -265,6 +250,13 @@ describe("the desk uploading for a customer", () => {
 
     fireEvent.click(screen.getByLabelText("Change customer"));
     fireEvent.click(await screen.findByText("MSIL Motors"));
+    await uploadSheet();
+    expect(parsed.msil).toBe(true);
+  });
+
+  test("with nobody chosen, the salesperson's own MSIL visibility applies", async () => {
+    renderAt(SALES);
+    await screen.findByLabelText(/Select Customer/);
     await uploadSheet();
     expect(parsed.msil).toBe(true);
   });

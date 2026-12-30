@@ -212,7 +212,7 @@ describe('Tata customer: full booking, partial dispatch', () => {
       assert.equal((await Order.findById(lineId).lean()).status, 'PO Received');
       const blocked = await applyBookingStatus({ orderId, status: 'Dispatched', actor: ADMIN });
       assert.equal(blocked.ok, false);
-      assert.match(blocked.message, /partial picklist/);
+      assert.match(blocked.message, /not gone out under a picklist/);
 
       // The last piece lands: the whole booking advances by itself.
       await moveBatch(orderId, b3.at, 'Dispatched');

@@ -37,9 +37,6 @@ export const CustomerOrders = () => {
   const [checkingStock, setCheckingStock] = useState(false);
   const [productSearchVal, setProductSearchVal] = useState("");
   const [showReview, setShowReview] = useState(false);
-  // Set when Add to List / Confirm Booking is pressed with no customer chosen;
-  // shows the red message under Select Customer until one is picked.
-  const [customerError, setCustomerError] = useState(null);
   // A customer's Confirm Booking books straight away (no review popup). The ref
   // is the synchronous double-click guard; state alone re-renders too late.
   const [submitting, setSubmitting] = useState(false);
@@ -68,31 +65,15 @@ export const CustomerOrders = () => {
    * WHO THE BOOKING IS FOR.
    *
    * A customer books for themselves. A Sales Person or Admin (anyone who works
-   * the sales desk) books ON BEHALF OF a customer, and on this page choosing
-   * that customer in Select Customer is MANDATORY: Add to List and Confirm
-   * Booking are refused until one is chosen. (Bulk Upload is unchanged — there
-   * the field stays optional.) `bookingProfile` is the account whose rules
-   * apply — MOQ, MSIL, brand — which is the chosen customer's.
+   * the sales desk) may book ON BEHALF OF a customer chosen in the OPTIONAL
+   * Select Customer field. Left empty, the desk books on its OWN account —
+   * the same thing the server does when no `customerId` is sent
+   * (backend/utils/bookingActor.js) and what Bulk Upload has always done.
+   * `bookingProfile` is the account whose rules apply — MOQ, MSIL, brand —
+   * which is the chosen customer's, and otherwise the staff member's own.
    */
   const booksForOthers = canUseSalesDesk(user);
   const bookingProfile = (booksForOthers && actingCustomer) ? actingCustomer : user;
-  const customerMissing = booksForOthers && !actingCustomer;
-  const CUSTOMER_REQUIRED_MSG = "Select a customer before booking.";
-
-  // Refuses the action when a staff member has not chosen a customer: toast,
-  // red message under the field, and focus moved to it. Returns true if blocked.
-  const blockWithoutCustomer = () => {
-    if (!customerMissing) return false;
-    setCustomerError(CUSTOMER_REQUIRED_MSG);
-    toast.error(CUSTOMER_REQUIRED_MSG, { icon: "⚠️" });
-    document.getElementById("booking-customer")?.focus();
-    return true;
-  };
-
-  // The message goes away once a customer is chosen.
-  useEffect(() => {
-    if (actingCustomer) setCustomerError(null);
-  }, [actingCustomer]);
 
   // MOQ is enforced only for non-MSIL customers; MSIL customers are exempt.
   // Both the classification and the rule come from utils/moq.js, which mirrors
@@ -162,7 +143,6 @@ export const CustomerOrders = () => {
   };
 
   const handleAddToCart = async (data) => {
-    if (blockWithoutCustomer()) return;
     if (!selectedProduct) {
       toast.error("Please Select Product", { icon: "⚠️" });
       return;
@@ -280,7 +260,6 @@ export const CustomerOrders = () => {
   // reservations are re-read first so the popup shows live stock. A customer
   // books straight away — see bookDirectly.
   const handleOrderSubmission = async () => {
-    if (blockWithoutCustomer()) return;
     if (cartItems.length === 0) {
       toast.error("No reserved items to confirm.");
       return;
@@ -319,16 +298,14 @@ export const CustomerOrders = () => {
 
           <form onSubmit={handleSubmit(handleAddToCart)} className="flex flex-col gap-6">
 
-            {/* SELECT CUSTOMER — Sales / Admin only, and mandatory: the booking
-                is created on the chosen customer's account. */}
+            {/* SELECT CUSTOMER — Sales / Admin only, and optional: the booking
+                is created on the chosen customer's account, or on the staff
+                member's own when none is chosen. */}
             {booksForOthers && (
               <CustomerSelect
                 value={actingCustomer}
                 onChange={(c) => { setCustomer(c); setSelectedProduct(null); setProductSearchVal(""); setValue("quantity", 0); }}
                 disabled={loading || submitting || checkingStock}
-                required
-                requiredError={customerError}
-                hint="Required — the booking is created on this customer's account and appears in their Booking History."
               />
             )}
 
@@ -477,7 +454,7 @@ export const CustomerOrders = () => {
               <p className="text-xs font-semibold text-slate-500 mt-1" data-testid="selection-list-for">
                 {actingCustomer
                   ? <>For <span className="text-slate-800">{customerDisplayName(actingCustomer)}</span>{actingCustomer.company ? ` · ${actingCustomer.company}` : ""}</>
-                  : "No customer selected — select a customer above to start booking."}
+                  : "For your own account — select a customer above to book for them instead."}
               </p>
             )}
           </div>
